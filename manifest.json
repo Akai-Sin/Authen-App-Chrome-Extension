@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Authen App",
+  "short_name": "Authen App",
+  "version": "1.2.3",
+  "description": "Ứng dụng xác thực hai bước TOTP/HOTP an toàn, hoạt động ngoại tuyến trên Google Chrome.",
+  "minimum_chrome_version": "110",
+  "permissions": [
+    "storage"
+  ],
+  "action": {
+    "default_title": "Authen App — Mã xác thực của bạn",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}
