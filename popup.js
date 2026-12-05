@@ -5,6 +5,7 @@ import {decodeQR} from './qr-decoder.js';
 import {parseGoogleMigration} from './google-migration.js';
 import {orderedAccounts,applyManualOrder,placeNewAccounts,moveInOrder} from './account-order.js';
 import {dragScrollVelocity} from './drag-autoscroll.js';
+import {NetworkClock} from './network-time.js';
 
 const $=id=>document.getElementById(id);
 let vault=null,key=null,accounts=[],editingId=null;
@@ -14,6 +15,47 @@ let accountWrite=Promise.resolve();
 let draggingId=null,reorderSaving=false;
 let dragScrollTimer=null,dragPointer=null,dragScrollAt=0;
 const copying=new Set();
+const networkClock=new NetworkClock();
+let timeSyncEnabled=true,clockSyncRequest=null,clockSyncGeneration=0,lastSyncAttempt=0;
+const otpNow=()=>timeSyncEnabled?networkClock.now():Date.now();
+function updateClockStatus(message='',warning=false){
+  const status=$('clockStatus');
+  if(!status)return;
+  status.classList.toggle('warning',warning);
+  if(message){status.textContent=message;return;}
+  const info=networkClock.lastResult;
+  if(timeSyncEnabled&&info){
+    const adjustment=(info.offsetMs/1000).toFixed(1);
+    status.textContent=`Đã đồng bộ • ${info.source} • hiệu chỉnh ${Number(adjustment)>0?'+':''}${adjustment}s`;
+  }else status.textContent=timeSyncEnabled?'Chưa đồng bộ • đang dùng đồng hồ Windows':'Đã tắt đồng bộ • dùng đồng hồ Windows';
+}
+async function syncClock(){
+  if(!timeSyncEnabled)return;
+  if(clockSyncRequest)return clockSyncRequest;
+  const generation=clockSyncGeneration;
+  lastSyncAttempt=performance.now();
+  $('syncTimeBtn').disabled=true;
+  updateClockStatus('Đang kiểm tra thời gian từ máy chủ HTTPS…');
+  clockSyncRequest=(async()=>{
+    try{
+      const info=await networkClock.sync();
+      if(generation!==clockSyncGeneration||!timeSyncEnabled){networkClock.reset();return;}
+      codeCache.clear();
+      updateClockStatus();
+      if(key)tick();
+      return info;
+    }catch(err){
+      if(generation!==clockSyncGeneration||!timeSyncEnabled)return;
+      const fallback=networkClock.anchor?'vẫn giữ thời gian đã hiệu chỉnh trong popup này':'đang dùng đồng hồ Windows';
+      updateClockStatus(`Không đồng bộ được (${errorMsg(err)}); ${fallback}.`,true);
+    }finally{
+      clockSyncRequest=null;
+      $('syncTimeBtn').disabled=false;
+    }
+  })();
+  return clockSyncRequest;
+}
+
 const views=['loadingView','setupView','unlockView','appView'];
 function showView(id) {
   for(const v of views) $(v).hidden=v!==id;
@@ -29,7 +71,11 @@ async function init() {
   try {
     // Limit persistent data access to trusted extension pages and workers.
     if(chrome.storage.local.setAccessLevel)await chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
-    const stored=await chrome.storage.local.get('authenVault');
+    const stored=await chrome.storage.local.get(['authenVault','authenNetworkTimeEnabled']);
+    timeSyncEnabled=stored.authenNetworkTimeEnabled!==false;
+    $('networkTimeEnabled').checked=timeSyncEnabled;
+    updateClockStatus();
+    if(timeSyncEnabled)void syncClock();
     vault=stored.authenVault||null;
     if(!vault){showView('setupView');return;}
     // chrome.storage.session survives popup closure but is cleared by Chrome on browser
@@ -125,7 +171,7 @@ function redrawAccounts() {
 }
 async function tick() {
   if(!key)return;
-  const t=Date.now();
+  const t=otpNow();
   const remaining=timeRemaining(30,t),fraction=remaining/30;
   $('heroRemaining').textContent=String(remaining);
   $('heroProgress').style.strokeDashoffset=String(131.9469*(1-fraction));
@@ -183,12 +229,12 @@ async function copyAccount(id) {
       value=await hotp(a,a.counter);
     }else{
       // Always use a newly calculated TOTP, avoiding cached/near-expiry codes.
-      ({code:value,expiresAt}=await totpForCopy(a));
+      ({code:value,expiresAt}=await totpForCopy(a,{now:otpNow}));
     }
     await writeClipboard(value);
     // A clipboard write can itself span the rollover boundary.
-    if(a.type==='totp'&&Date.now()>=expiresAt-1000){
-      ({code:value,expiresAt}=await totpForCopy(a));
+    if(a.type==='totp'&&otpNow()>=expiresAt-1000){
+      ({code:value,expiresAt}=await totpForCopy(a,{now:otpNow}));
       await writeClipboard(value);
     }
     if(a.type==='hotp'){
@@ -198,8 +244,8 @@ async function copyAccount(id) {
       codeCache.delete(id);redrawAccounts();
     }else{
       // Ensure the displayed code agrees with the value put on the clipboard.
-      const stamp=Math.floor(Date.now()/1000/a.period);
-      if(Date.now()<expiresAt)codeCache.set(id,{periodKey:stamp,code:value});
+      const stamp=Math.floor(otpNow()/1000/a.period);
+      if(otpNow()<expiresAt)codeCache.set(id,{periodKey:stamp,code:value});
       tick();
     }
     toast('Đã sao chép mã 2FA. Hãy sử dụng trước khi mã hết hạn.');
@@ -496,6 +542,31 @@ function bindEvents() {
   });
   $('lockBtn').addEventListener('click',lockApp);
   $('settingsBtn').addEventListener('click',()=>openModal('settings'));
+  $('networkTimeEnabled').addEventListener('change',async e=>{
+    timeSyncEnabled=!!e.target.checked;
+    clockSyncGeneration++;
+    if(!timeSyncEnabled)networkClock.reset();
+    codeCache.clear();
+    updateClockStatus();
+    if(key)tick();
+    try{await chrome.storage.local.set({authenNetworkTimeEnabled:timeSyncEnabled});}
+    catch(err){toast('Không lưu được tùy chọn thời gian: '+errorMsg(err),true);}
+    if(timeSyncEnabled){
+      if(clockSyncRequest){
+        // A previous request may have started before the user toggled the
+        // setting. Start fresh as soon as that in-flight request completes.
+        void clockSyncRequest.finally(()=>{if(timeSyncEnabled&&!networkClock.anchor)void syncClock();});
+      }else void syncClock();
+    }
+  });
+  $('syncTimeBtn').addEventListener('click',()=>{
+    if(!timeSyncEnabled){toast('Bật đồng bộ thời gian Internet trước.',true);return;}
+    void syncClock();
+  });
+  setInterval(()=>{
+    // Re-sync after ten minutes while the popup is actually running.
+    if(timeSyncEnabled&&!clockSyncRequest&&performance.now()-lastSyncAttempt>600000)void syncClock();
+  },60000);
   $('addBtn').addEventListener('click',()=>openModal('add'));
   $('emptyAddBtn').addEventListener('click',()=>openModal('add'));
   $('searchInput').addEventListener('input',redrawAccounts);

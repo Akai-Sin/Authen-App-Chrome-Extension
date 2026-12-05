@@ -6,7 +6,7 @@ const root = new URL('../', import.meta.url);
 const css = readFileSync(new URL('styles.css', root), 'utf8');
 
 test('Chrome extension popup has an intrinsic height and cannot collapse via 100vh', () => {
-  const cssFixed = css.slice(css.lastIndexOf('/* v1.1.9 — Fix collapsed Chrome action popup'));
+  const cssFixed = css.slice(css.lastIndexOf('/* Fix collapsed Chrome action popup'));
   assert.match(cssFixed, /html\s*\{[^}]*height:\s*580px\s*;/);
   assert.match(cssFixed, /body\s*\{[^}]*height:\s*580px\s*;/);
   assert.match(cssFixed, /\.shell\s*\{[^}]*height:\s*100%\s*;/);
