@@ -1,22 +1,79 @@
-import {hotp,totp,totpForCopy,parseOTPAuth,validateAccount,timeRemaining} from './totp.js';
-import {derive,decrypt,encrypt,unlock,initializeVault,saveVault,newSalt} from './crypto-vault.js';
-import {saveUnlockedSession,readUnlockedSession,clearUnlockedSession} from './authen-session.js';
+import {hotp,totp,totpForCopy,parseOTPAuth,validateAccount,timeRemaining,isShortSecret} from './totp.js';
+import {derive,decrypt,encrypt,unlock,initializeVault,saveVault,newSalt,CURRENT_PBKDF2_ROUNDS,MAX_ACCOUNTS} from './crypto-vault.js';
+import {saveUnlockedSession,readSessionState,assertSessionEpoch,clearUnlockedSession} from './authen-session.js';
+import {withVaultLock,requireFreshVault,sameVault} from './vault-guard.js';
+import {checkNewPassword} from './password-policy.js';
 import {decodeQR} from './qr-decoder.js';
 import {parseGoogleMigration} from './google-migration.js';
 import {orderedAccounts,applyManualOrder,placeNewAccounts,moveInOrder} from './account-order.js';
+import {mergeImportedAccounts} from './account-merge.js';
 import {dragScrollVelocity} from './drag-autoscroll.js';
 import {NetworkClock} from './network-time.js';
+import {guardImageDimensions} from './qr-image-guard.js';
 
 const $=id=>document.getElementById(id);
-let vault=null,key=null,accounts=[],editingId=null;
+let vault=null,key=null,accounts=[],editingId=null,sessionEpoch=null;
+const ownVaultIvs=new Set();
+let externalVaultRevision=0,externalVaultAppliedRevision=0;
 let codeCache=new Map(),toastTimer=null,interval=null;
-let cameraStream=null,cameraFrame=null,cameraBusy=false,lastScan=0,cameraToken=0;
+let cameraStream=null,cameraFrame=null,cameraBusy=false,lastScan=0,cameraToken=0,modalGeneration=0;
 let accountWrite=Promise.resolve();
 let draggingId=null,reorderSaving=false;
 let dragScrollTimer=null,dragPointer=null,dragScrollAt=0;
 const copying=new Set();
 const networkClock=new NetworkClock();
-let timeSyncEnabled=true,clockSyncRequest=null,clockSyncGeneration=0,lastSyncAttempt=0;
+function forgetVisibleSecrets(){
+  stopCamera();resetDragPreview();clearInterval(interval);interval=null;
+  for(const a of accounts){if(a&&typeof a==='object')a.secret='';}
+  if(key instanceof Uint8Array)key.fill(0);
+  codeCache.clear();copying.clear();editingId=null;accounts=[];key=null;sessionEpoch=null;
+  modalGeneration++;$('modalBackdrop').hidden=true;
+  $('accountList').replaceChildren();
+  $('accountSummary').textContent='';
+  $('searchInput').value='';
+  $('heroRemaining').textContent='—';
+  for(const id of ['accountSecret','otpUrl','backupPassword','newPassword','newPasswordConfirm',
+                   'currentPassword','unlockPassword','setupPassword','setupConfirm']){
+    if($(id))$(id).value='';
+  }
+  $('backupFile').value='';$('qrFile').value='';$('accountSecret').type='password';
+  showView(vault?'unlockView':'setupView');
+}
+function mustBeActive(epoch=sessionEpoch){
+  if(!key||!sessionEpoch||sessionEpoch!==epoch)throw Error('Phiên đã bị khóa. Vui lòng mở khóa lại.');
+  return epoch;
+}
+async function ensureActive(epoch=sessionEpoch){mustBeActive(epoch);await assertSessionEpoch(epoch);mustBeActive(epoch);}
+function watchVaultAndSession(){
+  chrome.storage.onChanged.addListener((changes,area)=>{
+    if(area==='session'&&changes.authenSession&&sessionEpoch){
+      if(changes.authenSession.newValue?.epoch!==sessionEpoch)forgetVisibleSecrets();
+    }
+    if(area==='local'&&changes.authenVault){
+      const updated=changes.authenVault.newValue;
+      if(updated?.iv&&ownVaultIvs.has(updated.iv)){ownVaultIvs.delete(updated.iv);return;}
+      externalVaultRevision++;
+      if(!updated){vault=null;forgetVisibleSecrets();return;}
+      if(!key){vault=updated;return;}
+      // Ordinary edits in another window do not auto-lock the user. Refresh
+      // from the latest encrypted vault, reusing the shared active session.
+      // If a password change made this key invalid, revoke this page instead.
+      const epoch=sessionEpoch,localKey=key;
+      void (async()=>{
+        await ensureActive(epoch);
+        const loaded=(await decrypt(updated,localKey)).map(a=>validateAccount(a));
+        await ensureActive(epoch);
+        const newest=(await chrome.storage.local.get('authenVault')).authenVault;
+        if(!sameVault(newest,updated))return; // Another update superseded this event.
+        if(!key||sessionEpoch!==epoch)return;
+        vault=updated;externalVaultAppliedRevision++;accounts=loaded;codeCache.clear();
+        closeModal();redrawAccounts();
+      })().catch(()=>{if(key&&sessionEpoch===epoch)forgetVisibleSecrets();});
+    }
+  });
+}
+
+let timeSyncEnabled=false,clockSyncRequest=null,clockSyncGeneration=0,lastSyncAttempt=0;
 const otpNow=()=>timeSyncEnabled?networkClock.now():Date.now();
 function updateClockStatus(message='',warning=false){
   const status=$('clockStatus');
@@ -26,7 +83,7 @@ function updateClockStatus(message='',warning=false){
   const info=networkClock.lastResult;
   if(timeSyncEnabled&&info){
     const adjustment=(info.offsetMs/1000).toFixed(1);
-    status.textContent=`Đã đồng bộ • ${info.source} • hiệu chỉnh ${Number(adjustment)>0?'+':''}${adjustment}s`;
+    status.textContent=`Đã đồng bộ • ${info.source}${info.corroborated?'':' (chỉ 1 nguồn)'} • hiệu chỉnh ${Number(adjustment)>0?'+':''}${adjustment}s`;
   }else status.textContent=timeSyncEnabled?'Chưa đồng bộ • đang dùng đồng hồ Windows':'Đã tắt đồng bộ • dùng đồng hồ Windows';
 }
 async function syncClock(){
@@ -66,13 +123,19 @@ function toast(message,error=false) {
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>node.className='toast',3300);
 }
 const errorMsg=e=>e instanceof Error?e.message:String(e);
+const isExternalStale=e=>/cửa sổ khác|kho đã thay đổi|kho đã được cập nhật/i.test(errorMsg(e));
+function restoreOnFailure(before,error){if(key&&!isExternalStale(error))accounts=before;}
 function pending(btn,busy=true) {btn.disabled=busy;btn.dataset.loading=String(busy);}
 async function init() {
   try {
     // Limit persistent data access to trusted extension pages and workers.
     if(chrome.storage.local.setAccessLevel)await chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
-    const stored=await chrome.storage.local.get(['authenVault','authenNetworkTimeEnabled']);
-    timeSyncEnabled=stored.authenNetworkTimeEnabled!==false;
+    const stored=await chrome.storage.local.get(['authenVault','authenNetworkTimeEnabled','authenNetworkTimeConsented']);
+    timeSyncEnabled=stored.authenNetworkTimeEnabled===true&&stored.authenNetworkTimeConsented===true;
+    if(timeSyncEnabled){
+      const allowed=await chrome.permissions.contains({origins:['https://www.google.com/*','https://www.cloudflare.com/*']});
+      if(!allowed)timeSyncEnabled=false;
+    }
     $('networkTimeEnabled').checked=timeSyncEnabled;
     updateClockStatus();
     if(timeSyncEnabled)void syncClock();
@@ -80,14 +143,15 @@ async function init() {
     if(!vault){showView('setupView');return;}
     // chrome.storage.session survives popup closure but is cleared by Chrome on browser
     // restart, extension update/disable or reload. No idle-time expiration is applied.
-    const temp=await readUnlockedSession();
-    if(temp) {
+    const session=await readSessionState();
+    if(session) {
       try {
-        accounts=(await decrypt(vault,temp)).map(a=>validateAccount(a));
+        accounts=(await decrypt(vault,session.key)).map(a=>validateAccount(a));
         if(accounts.some(a=>typeof a.id!=='string'||!a.id))throw Error('Mã định danh không hợp lệ.');
-        key=temp;
+        await assertSessionEpoch(session.epoch);
+        key=session.key;sessionEpoch=session.epoch;
         enterApp();return;
-      }catch {await clearUnlockedSession();}
+      }catch { /* Do not clear a different page’s newly issued session. */ }
     }
     showView('unlockView');
   } catch(e) {showView('unlockView');toast('Không thể đọc kho dữ liệu: '+errorMsg(e),true);}
@@ -97,27 +161,29 @@ function enterApp() {
   codeCache=new Map();
   redrawAccounts();clearInterval(interval);interval=setInterval(tick,250);tick();
 }
-async function lockApp() {
-  // Remove the in-memory session key first; a storage failure must not leave
-  // a supposedly locked popup that will silently unlock next time it opens.
-  try {await clearUnlockedSession();}
-  catch(e){toast('Không thể khóa phiên: '+errorMsg(e),true);return;}
-  resetDragPreview();stopCamera();closeModal();clearInterval(interval);interval=null;
-  key=null;accounts=[];codeCache.clear();
-  showView('unlockView');$('unlockPassword').value='';
+async function lockApp(){
+  forgetVisibleSecrets(); // Remove OTP and secret fields immediately on click.
+  try {await withVaultLock(async()=>await clearUnlockedSession());}
+  catch(e){toast('Không thể xóa phiên khóa: '+errorMsg(e),true);}
 }
-async function persist() {
-  if(!key||!vault)throw Error('Ứng dụng chưa được mở khóa.');
+async function persist(){
+  const epoch=mustBeActive(),localKey=key,revisionAtStart=externalVaultRevision,appliedAtStart=externalVaultAppliedRevision;
   const data=accounts.map(a=>({...a}));
-  const vaultSnapshot=vault;
-  // Serialize modifications to avoid last-write-wins data loss.
-  accountWrite=accountWrite.catch(()=>{}).then(async()=>{
-    if(!key)throw Error('Kho dữ liệu đã khóa.');
-    const fresh=await saveVault(data,key,vaultSnapshot);
-    await chrome.storage.local.set({authenVault:fresh});
+  if(data.length>MAX_ACCOUNTS)throw Error('Đã đạt giới hạn 5000 tài khoản.');
+  accountWrite=accountWrite.catch(()=>{}).then(()=>withVaultLock(async()=>{
+    await ensureActive(epoch);
+    if(externalVaultRevision!==revisionAtStart||externalVaultAppliedRevision!==appliedAtStart)throw Error('Kho đã thay đổi ở cửa sổ khác. Hãy thử lại sau khi dữ liệu tải lại.');
+    const snapshot=vault;
+    await requireFreshVault(snapshot);
+    const fresh=await saveVault(data,localKey,snapshot);
+    await ensureActive(epoch);
+    await requireFreshVault(snapshot);
+    ownVaultIvs.add(fresh.iv);
+    try {await chrome.storage.local.set({authenVault:fresh});}
+    catch(e){ownVaultIvs.clear();throw e;}
     vault=fresh;
-  });
-  await accountWrite;
+  }));
+  return accountWrite;
 }
 function avatarColor(s) {
   let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))>>>0;
@@ -137,6 +203,7 @@ function sortFilter() {
   return orderedAccounts(accounts).filter(a=>!term||`${a.issuer} ${a.name}`.toLocaleLowerCase().includes(term));
 }
 function redrawAccounts() {
+  if(!key)return;
   const displayed=sortFilter(),list=$('accountList');list.replaceChildren();
   $('accountSummary').textContent=accounts.length?`${accounts.length} tài khoản được bảo vệ`:'Tất cả mã 2FA trong một nơi';
   $('emptyAccounts').hidden=accounts.length!==0;
@@ -171,6 +238,7 @@ function redrawAccounts() {
 }
 async function tick() {
   if(!key)return;
+  const expectedEpoch=sessionEpoch;
   const t=otpNow();
   const remaining=timeRemaining(30,t),fraction=remaining/30;
   $('heroRemaining').textContent=String(remaining);
@@ -186,7 +254,7 @@ async function tick() {
       const nonce={periodKey,code:null};codeCache.set(a.id,nonce);
       try {
         const result=a.type==='hotp'?await hotp(a,a.counter):await totp(a,t);
-        if(codeCache.get(a.id)!==nonce||!key)continue;
+        if(codeCache.get(a.id)!==nonce||!key||expectedEpoch!==sessionEpoch)continue;
         nonce.code=result;
       }catch(e){if(codeCache.get(a.id)===nonce)nonce.code='LỖI OTP';}
     }
@@ -219,43 +287,72 @@ async function writeClipboard(value) {
     finally{input.remove();}
   }
 }
-async function copyAccount(id) {
+async function copyAccount(id){
   const a=accounts.find(x=>x.id===id);
   if(!a||!key||copying.has(id))return;
+  const epoch=sessionEpoch;
   copying.add(id);
-  try {
-    let value,expiresAt=null;
-    if(a.type==='hotp'){
-      value=await hotp(a,a.counter);
-    }else{
-      // Always use a newly calculated TOTP, avoiding cached/near-expiry codes.
-      ({code:value,expiresAt}=await totpForCopy(a,{now:otpNow}));
-    }
-    await writeClipboard(value);
-    // A clipboard write can itself span the rollover boundary.
-    if(a.type==='totp'&&otpNow()>=expiresAt-1000){
-      ({code:value,expiresAt}=await totpForCopy(a,{now:otpNow}));
-      await writeClipboard(value);
-    }
-    if(a.type==='hotp'){
-      if(a.counter>=Number.MAX_SAFE_INTEGER)throw Error('Bộ đếm đã đạt giới hạn.');
-      const previous=a.counter;a.counter++;
-      try{await persist();}catch(e){a.counter=previous;throw e;}
-      codeCache.delete(id);redrawAccounts();
-    }else{
-      // Ensure the displayed code agrees with the value put on the clipboard.
-      const stamp=Math.floor(otpNow()/1000/a.period);
-      if(otpNow()<expiresAt)codeCache.set(id,{periodKey:stamp,code:value});
-      tick();
-    }
+  try{
+    // The same cross-page lock serializes clipboard output with manual lock,
+    // password change and HOTP counter persistence.
+    await withVaultLock(async()=>{
+      await ensureActive(epoch);
+      await requireFreshVault(vault);
+      const target=accounts.find(x=>x.id===id);
+      if(!target)throw Error('Tài khoản không còn tồn tại.');
+      let value,expiresAt=null;
+      if(target.type==='hotp'){
+        if(target.counter>=Number.MAX_SAFE_INTEGER)throw Error('Bộ đếm đã đạt giới hạn.');
+        const counter=target.counter;
+        value=await hotp(target,counter);
+        await ensureActive(epoch);
+        const freshAccounts=accounts.map(x=>x.id===id?{...x,counter:counter+1}:{...x});
+        const freshVault=await saveVault(freshAccounts,key,vault);
+        await ensureActive(epoch);
+        await requireFreshVault(vault);
+        ownVaultIvs.add(freshVault.iv);
+        try {await chrome.storage.local.set({authenVault:freshVault});}
+        catch(e){ownVaultIvs.clear();throw e;}
+        vault=freshVault;accounts=freshAccounts;
+        // Persist FIRST. A failed clipboard can skip a code, but must never
+        // give out a code which the vault may later issue a second time.
+        codeCache.delete(id);
+        await ensureActive(epoch);
+        await writeClipboard(value);
+      } else {
+        ({code:value,expiresAt}=await totpForCopy(target,{now:otpNow}));
+        await ensureActive(epoch);
+        await writeClipboard(value);
+        if(otpNow()>=expiresAt-1000){
+          ({code:value,expiresAt}=await totpForCopy(target,{now:otpNow}));
+          await ensureActive(epoch);
+          await writeClipboard(value);
+        }
+      }
+      await ensureActive(epoch);
+      if(target.type==='hotp')redrawAccounts();
+      else {
+        const stamp=Math.floor(otpNow()/1000/target.period);
+        if(otpNow()<expiresAt)codeCache.set(id,{periodKey:stamp,code:value});
+        void tick();
+      }
+    });
+    if(sessionEpoch!==epoch)return;
     toast('Đã sao chép mã 2FA. Hãy sử dụng trước khi mã hết hạn.');
     const copyBtn=$('accountList').querySelector(`[data-action="copy"][data-id="${CSS.escape(id)}"].code-action`);
-    if(copyBtn){copyBtn.replaceChildren(svgIcon('check'));setTimeout(()=>{if(copyBtn.isConnected)copyBtn.replaceChildren(svgIcon('copy'));},950);}
-  }catch(e){toast('Không thể sao chép: '+errorMsg(e),true);}
+    if(copyBtn){copyBtn.replaceChildren(svgIcon('check'));setTimeout(()=>{if(copyBtn.isConnected&&sessionEpoch===epoch)copyBtn.replaceChildren(svgIcon('copy'));},950);}
+  }catch(e){if(sessionEpoch===epoch)toast('Không thể sao chép: '+errorMsg(e),true);}
   finally{copying.delete(id);}
 }
-function closeModal() {stopCamera();$('modalBackdrop').hidden=true;editingId=null;$('accountSecret').type='password';}
+function closeModal(){
+  modalGeneration++;stopCamera();$('modalBackdrop').hidden=true;editingId=null;
+  $('accountForm').reset();$('accountSecret').type='password';
+  for(const id of ['accountSecret','otpUrl','backupPassword','newPassword','newPasswordConfirm','currentPassword'])$(id).value='';
+  $('backupFile').value='';$('qrFile').value='';
+}
 function openModal(which) {
+  if(!key)return;
+  modalGeneration++;
   $('modalBackdrop').hidden=false;
   $('editPanel').hidden=which==='settings';$('settingsPanel').hidden=which!=='settings';
   $('modalTitle').textContent=which==='settings'?'Cài đặt & sao lưu':'Thêm tài khoản';
@@ -276,7 +373,9 @@ function switchTab(tab) {
 function toggleMode() {
   const hot=$('accountType').value==='hotp';$('periodGroup').hidden=hot;$('counterGroup').hidden=!hot;
 }
-function editAccount(id) {
+async function editAccount(id) {
+  const epoch=sessionEpoch;
+  try{await ensureActive(epoch);}catch{return;}
   const a=accounts.find(x=>x.id===id);if(!a)return;
   openModal('edit');editingId=id;$('modalTitle').textContent='Chỉnh sửa tài khoản';
   document.querySelector('.tabs').hidden=true;
@@ -286,16 +385,21 @@ function editAccount(id) {
   $('deleteAccountBtn').hidden=false;
 }
 function applyAccount(a) {
+  if(!key)return;
   openModal('add');
   $('accountIssuer').value=a.issuer;$('accountName').value=a.name;$('accountSecret').value=a.secret;
   $('accountType').value=a.type;$('accountAlgorithm').value=a.algorithm;$('accountDigits').value=String(a.digits);
   $('accountPeriod').value=String(a.period);$('accountCounter').value=String(a.counter);toggleMode();
 }
-async function parsedQR(str) {
+async function parsedQR(str,epoch=sessionEpoch,modalToken=modalGeneration) {
+  mustBeActive(epoch);
+  if($('modalBackdrop').hidden||modalToken!==modalGeneration)return;
   if(str.startsWith('otpauth-migration://')) {
     const result=parseGoogleMigration(str);
     const amount=result.accounts.length;
     if(!confirm(`QR Google Authenticator chứa ${amount} tài khoản. Bạn có muốn nhập vào Authen App?`))return;
+    await ensureActive(epoch);
+    if($('modalBackdrop').hidden||modalToken!==modalGeneration)return;
     const before=accounts.map(a=>({...a}));
     const signatures=new Set(accounts.map(a=>`${a.type}|${a.issuer.toLowerCase()}|${a.name.toLowerCase()}|${a.secret}`));
     let added=0;
@@ -303,16 +407,20 @@ async function parsedQR(str) {
     for(const a of result.accounts){
       const sign=`${a.type}|${a.issuer.toLowerCase()}|${a.name.toLowerCase()}|${a.secret}`;
       if(signatures.has(sign))continue;
-      if(accounts.length+newAccounts.length>=5000)throw Error('Đã đạt giới hạn 5000 tài khoản.');
+      if(accounts.length+newAccounts.length>=MAX_ACCOUNTS)throw Error('Đã đạt giới hạn 5000 tài khoản.');
       newAccounts.push(a);signatures.add(sign);added++;
     }
     accounts.push(...placeNewAccounts(accounts,newAccounts));
-    try{if(added)await persist();}catch(e){accounts=before;throw e;}
+    try{if(added)await persist();}catch(e){if(key&&sessionEpoch===epoch)restoreOnFailure(before,e);throw e;}
+    if(sessionEpoch!==epoch)return;
     redrawAccounts();closeModal();
     const part=result.batchSize>1?` Đây là QR ${result.batchIndex+1}/${result.batchSize}; hãy quét tiếp các QR còn lại.`:'';
     toast(`Đã nhập ${added}/${amount} tài khoản.${part}`);
+    if(newAccounts.some(a=>isShortSecret(a.secret)))toast('Cảnh báo: QR có khóa OTP ngắn hơn 128 bit; nên đăng ký lại 2FA nếu dịch vụ hỗ trợ.',true);
     return;
   }
+  mustBeActive(epoch);
+  if($('modalBackdrop').hidden||modalToken!==modalGeneration)return;
   applyAccount(parseOTPAuth(str));toast('Đã đọc QR. Kiểm tra thông tin rồi chọn Lưu tài khoản.');
 }
 async function getQRCode(raw) {
@@ -336,9 +444,13 @@ async function getQRCode(raw) {
   } finally {image.close();}
 }
 async function onQRFile(file) {
-  if(!file)return;
+  const epoch=sessionEpoch,token=modalGeneration;
+  if(!file||!key)return;
   if(file.size>8*1024*1024){toast('Ảnh QR tối đa 8 MB.',true);return;}
-  try {const result=await getQRCode(file);if(!result)throw Error('Không đọc được QR. Thử cắt sát QR, chụp rõ nét hơn hoặc nhập khóa thủ công.');await parsedQR(result);}
+  try {
+    guardImageDimensions(new Uint8Array(await file.slice(0,65536).arrayBuffer()));
+    if(sessionEpoch!==epoch||token!==modalGeneration)return;
+    const result=await getQRCode(file);if(!result)throw Error('Không đọc được QR. Thử cắt sát QR, chụp rõ nét hơn hoặc nhập khóa thủ công.');await parsedQR(result,epoch,token);}
   catch(e){toast(errorMsg(e),true);}
   $('qrFile').value='';
 }
@@ -361,6 +473,7 @@ async function startCamera() {
     const canvas=document.createElement('canvas');const ctx=canvas.getContext('2d',{willReadFrequently:true});
     let detector=null;
     if('BarcodeDetector' in window){try{if((await BarcodeDetector.getSupportedFormats()).includes('qr_code'))detector=new BarcodeDetector({formats:['qr_code']});}catch{}}
+    const scanEpoch=sessionEpoch,scanModalToken=modalGeneration;
     const scan=async(now)=>{
       if(!cameraStream||$('qrTab').hidden)return;
       cameraFrame=requestAnimationFrame(scan);
@@ -373,7 +486,7 @@ async function startCamera() {
         let str=null;
         if(detector){const found=await detector.detect(canvas);str=found[0]?.rawValue||null;}
         if(!str)str=decodeQR(ctx.getImageData(0,0,canvas.width,canvas.height));
-        if(str&&cameraStream)await parsedQR(str);
+        if(str&&cameraStream&&sessionEpoch===scanEpoch)await parsedQR(str,scanEpoch,scanModalToken);
       }catch(e){if(cameraStream)toast(errorMsg(e),true);}
       finally{cameraBusy=false;}
     };
@@ -442,9 +555,9 @@ async function commitOrder(next) {
   accounts=next;
   // Preserve OTP caches and active input text; no need to touch cryptographic secrets.
   redrawAccounts();
-  try {await persist();toast('Đã lưu thứ tự tài khoản.');}
-  catch(e) {accounts=before;redrawAccounts();toast('Không lưu được thứ tự: '+errorMsg(e),true);}
-  finally {reorderSaving=false;redrawAccounts();}
+  try {await persist();if(key)toast('Đã lưu thứ tự tài khoản.');}
+  catch(e) {if(key){restoreOnFailure(before,e);redrawAccounts();toast('Không lưu được thứ tự: '+errorMsg(e),true);}}
+  finally {reorderSaving=false;if(key)redrawAccounts();}
 }
 function bindReorder() {
   const list=$('accountList'),main=list.closest('main');
@@ -517,46 +630,89 @@ function bindEvents() {
     const input=$(reveal.dataset.reveal);input.type=input.type==='password'?'text':'password';
   });
   $('setupForm').addEventListener('submit',async e=>{
-    e.preventDefault();const a=$('setupPassword').value,b=$('setupConfirm').value;
-    if(a.length<8){toast('Mật khẩu cần ít nhất 8 ký tự.',true);return;}
-    if(a!==b){toast('Hai mật khẩu không trùng nhau.',true);return;}
+    e.preventDefault();const password=$('setupPassword').value,confirmPassword=$('setupConfirm').value;
+    try{checkNewPassword(password);}
+    catch(err){toast(errorMsg(err),true);return;}
+    if(password!==confirmPassword){toast('Hai mật khẩu không trùng nhau.',true);return;}
     pending($('setupSubmit'));
-    try {
-      // Refuse to overwrite an existing vault, even with a stale setup popup.
-      const now=await chrome.storage.local.get('authenVault');
-      if(now.authenVault)throw Error('Kho dữ liệu đã tồn tại. Vui lòng mở lại extension.');
-      const initialized=await initializeVault(a);
-      await chrome.storage.local.set({authenVault:initialized.vault});
-      vault=initialized.vault;key=initialized.key;accounts=[];
-      await saveUnlockedSession(key);enterApp();toast('Kho mã xác thực đã được tạo.');
-    }catch(err){toast(errorMsg(err),true);}finally{pending($('setupSubmit'),false);}
+    try{
+      await withVaultLock(async()=>{
+        const now=await chrome.storage.local.get('authenVault');
+        if(now.authenVault)throw Error('Kho dữ liệu đã tồn tại. Vui lòng mở lại extension.');
+        const initialized=await initializeVault(password);
+        ownVaultIvs.add(initialized.vault.iv);
+        try{await chrome.storage.local.set({authenVault:initialized.vault});}
+        catch(e){ownVaultIvs.clear();throw e;}
+        vault=initialized.vault;key=initialized.key;accounts=[];
+        sessionEpoch=await saveUnlockedSession(key);
+      });
+      enterApp();toast('Kho mã xác thực đã được tạo.');
+    }catch(err){forgetVisibleSecrets();toast(errorMsg(err),true);}
+    finally{pending($('setupSubmit'),false);}
   });
   $('unlockForm').addEventListener('submit',async e=>{
     e.preventDefault();pending($('unlockSubmit'));
-    try{const result=await unlock(vault,$('unlockPassword').value);key=result.key;
-      // Preserve IDs of the user's previously saved accounts.
-      accounts=result.accounts.map(a=>validateAccount(a));
-      if(accounts.some(a=>typeof a.id!=='string'||!a.id))throw Error('Dữ liệu tài khoản thiếu mã định danh.');
-      await saveUnlockedSession(key);enterApp();
-    }catch(err){toast(errorMsg(err),true);}finally{pending($('unlockSubmit'),false);}
+    const password=$('unlockPassword').value;
+    try{
+      await withVaultLock(async()=>{
+        const current=(await chrome.storage.local.get('authenVault')).authenVault;
+        if(!current)throw Error('Không tìm thấy kho dữ liệu.');
+        const result=await unlock(current,password);
+        let activeVault=current,activeKey=result.key;
+        const loaded=result.accounts.map(a=>validateAccount(a));
+        if(loaded.some(a=>typeof a.id!=='string'||!a.id))throw Error('Dữ liệu tài khoản thiếu mã định danh.');
+        if(current.iterations<CURRENT_PBKDF2_ROUNDS){
+          // Upgrade legacy KDF cost while preserving old backups. Do not lock
+          // users out of older, unusually large vaults if a new size limit or
+          // Chrome storage quota prevents the upgrade; allow export instead.
+          try{
+            const salt=newSalt();const upgradedKey=await derive(password,salt);
+            const upgraded=await encrypt(loaded,upgradedKey,salt);
+            await requireFreshVault(current);
+            ownVaultIvs.add(upgraded.iv);
+            try{await chrome.storage.local.set({authenVault:upgraded});}
+            catch(e){ownVaultIvs.delete(upgraded.iv);throw e;}
+            activeVault=upgraded;activeKey=upgradedKey;
+          }catch(upgradeError){
+            if(!/giới hạn 6 MiB|quota/i.test(errorMsg(upgradeError)))throw upgradeError;
+            await requireFreshVault(current);
+            toast('Kho cũ chưa nâng cấp được. Hãy sao lưu trước khi chỉnh sửa: '+errorMsg(upgradeError),true);
+          }
+        }
+        vault=activeVault;key=activeKey;accounts=loaded;
+        sessionEpoch=await saveUnlockedSession(key);
+      });
+      enterApp();
+    }catch(err){forgetVisibleSecrets();toast(errorMsg(err),true);}
+    finally{pending($('unlockSubmit'),false);}
   });
   $('lockBtn').addEventListener('click',lockApp);
   $('settingsBtn').addEventListener('click',()=>openModal('settings'));
   $('networkTimeEnabled').addEventListener('change',async e=>{
-    timeSyncEnabled=!!e.target.checked;
-    clockSyncGeneration++;
-    if(!timeSyncEnabled)networkClock.reset();
-    codeCache.clear();
-    updateClockStatus();
-    if(key)tick();
-    try{await chrome.storage.local.set({authenNetworkTimeEnabled:timeSyncEnabled});}
-    catch(err){toast('Không lưu được tùy chọn thời gian: '+errorMsg(err),true);}
-    if(timeSyncEnabled){
-      if(clockSyncRequest){
-        // A previous request may have started before the user toggled the
-        // setting. Start fresh as soon as that in-flight request completes.
-        void clockSyncRequest.finally(()=>{if(timeSyncEnabled&&!networkClock.anchor)void syncClock();});
-      }else void syncClock();
+    const shouldEnable=!!e.target.checked;
+    // Call permissions.request synchronously from the click/change gesture.
+    const permissionRequest=shouldEnable
+      ?chrome.permissions.request({origins:['https://www.google.com/*','https://www.cloudflare.com/*']})
+      :Promise.resolve(false);
+    try{
+      if(shouldEnable&&!await permissionRequest){
+        $('networkTimeEnabled').checked=false;
+        toast('Chưa cấp quyền kết nối thời gian Internet.',true);
+        return;
+      }
+      timeSyncEnabled=shouldEnable;clockSyncGeneration++;
+      if(!timeSyncEnabled)networkClock.reset();
+      codeCache.clear();updateClockStatus();if(key)void tick();
+      await chrome.storage.local.set({authenNetworkTimeEnabled:timeSyncEnabled,authenNetworkTimeConsented:timeSyncEnabled});
+      if(timeSyncEnabled){
+        if(clockSyncRequest)void clockSyncRequest.finally(()=>{if(timeSyncEnabled&&!networkClock.anchor)void syncClock();});
+        else void syncClock();
+      }else{
+        try{await chrome.permissions.remove({origins:['https://www.google.com/*','https://www.cloudflare.com/*']});}catch{}
+      }
+    }catch(err){
+      $('networkTimeEnabled').checked=timeSyncEnabled;
+      toast('Không thể thay đổi đồng bộ thời gian: '+errorMsg(err),true);
     }
   });
   $('syncTimeBtn').addEventListener('click',()=>{
@@ -585,6 +741,8 @@ function bindEvents() {
   $('accountForm').addEventListener('submit',async e=>{
     e.preventDefault();
     try {
+      mustBeActive();
+      if(!editingId&&accounts.length>=MAX_ACCOUNTS)throw Error('Đã đạt giới hạn 5000 tài khoản.');
       const prev=accounts.find(a=>a.id===editingId);
       const candidate=validateAccount({id:prev?.id||crypto.randomUUID(),
         issuer:$('accountIssuer').value,name:$('accountName').value,secret:$('accountSecret').value,
@@ -594,8 +752,11 @@ function bindEvents() {
       if(duplicate)throw Error('Tài khoản này đã tồn tại.');
       const before=accounts.map(a=>({...a}));
       if(prev)Object.assign(prev,{...candidate,sortIndex:prev.sortIndex});else accounts.push(...placeNewAccounts(accounts,[candidate]));
-      try {await persist();}catch(err){accounts=before;throw err;}
-      codeCache.clear();redrawAccounts();closeModal();toast(prev?'Đã cập nhật tài khoản.':'Đã thêm tài khoản mới.');
+      try {await persist();}catch(err){restoreOnFailure(before,err);throw err;}
+      if(!key)return;
+      codeCache.clear();redrawAccounts();closeModal();
+      if(isShortSecret(candidate.secret))toast('Đã lưu. Lưu ý: khóa OTP ngắn hơn 128 bit; nên đăng ký lại 2FA nếu dịch vụ hỗ trợ.',true);
+      else toast(prev?'Đã cập nhật tài khoản.':'Đã thêm tài khoản mới.');
     }catch(err){toast(errorMsg(err),true);}
   });
   $('deleteAccountBtn').addEventListener('click',async()=>{
@@ -604,7 +765,7 @@ function bindEvents() {
     const before=accounts;
     accounts=accounts.filter(x=>x.id!==editingId);
     try {await persist();redrawAccounts();closeModal();toast('Đã xóa tài khoản.');}
-    catch(e){accounts=before;toast(errorMsg(e),true);}
+    catch(e){if(key){restoreOnFailure(before,e);toast(errorMsg(e),true);}}
   });
   $('qrDrop').addEventListener('click',e=>{if(e.target!==$('qrFile'))$('qrFile').click();});
   $('qrDrop').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('qrFile').click();}});
@@ -613,53 +774,73 @@ function bindEvents() {
   $('qrFile').addEventListener('change',e=>onQRFile(e.target.files?.[0]));
   $('cameraBtn').addEventListener('click',startCamera);$('stopCameraBtn').addEventListener('click',stopCamera);
   $('parseUrlBtn').addEventListener('click',async()=>{try{await parsedQR($('otpUrl').value.trim());}catch(e){toast(errorMsg(e),true);}});
-  $('exportBtn').addEventListener('click',()=>{
-    if(!vault)return;const date=new Date().toISOString().slice(0,10);
-    const backup={format:'authen-app-backup',version:1,createdAt:new Date().toISOString(),vault};
-    triggerDownload(`Authen-App-Backup-${date}.json`,JSON.stringify(backup,null,2));
-    toast('Đã xuất bản sao lưu mã hóa. Hãy lưu file ở nơi an toàn.');
+  $('exportBtn').addEventListener('click',async()=>{
+    const epoch=sessionEpoch;
+    try{
+      await withVaultLock(async()=>{
+        await ensureActive(epoch);
+        await requireFreshVault(vault);
+        const date=new Date().toISOString().slice(0,10);
+        const backup={format:'authen-app-backup',version:1,createdAt:new Date().toISOString(),vault};
+        triggerDownload(`Authen-App-Backup-${date}.json`,JSON.stringify(backup,null,2));
+      });
+      if(sessionEpoch===epoch)toast('Đã xuất bản sao lưu mã hóa. Hãy lưu file ở nơi an toàn.');
+    }catch(e){if(sessionEpoch===epoch)toast('Không thể sao lưu: '+errorMsg(e),true);}
   });
   $('importBtn').addEventListener('click',async()=>{
+    const epoch=sessionEpoch;
     const file=$('backupFile').files?.[0],pass=$('backupPassword').value;
     if(!file){toast('Vui lòng chọn file sao lưu .json.',true);return;}
-    if(file.size>3000000){toast('File sao lưu vượt quá 3 MB.',true);return;}
+    if(file.size>16*1024*1024){toast('File sao lưu vượt quá 16 MiB.',true);return;}
     if(!pass){toast('Vui lòng nhập mật khẩu của file sao lưu.',true);return;}
     pending($('importBtn'));
     try {
       const data=JSON.parse(await file.text());
       if(data.format!=='authen-app-backup'||data.version!==1)throw Error('File không phải bản sao lưu Authen App.');
       const incoming=safeAccounts((await unlock(data.vault,pass)).accounts);
+      await ensureActive(epoch);
       const before=accounts.map(a=>({...a}));
-      const signatures=new Set(accounts.map(a=>`${a.type}|${a.issuer.toLowerCase()}|${a.name.toLowerCase()}|${a.secret}`));
-      let added=0;
-      const newAccounts=[];
-      for(const a of incoming) {
-        const sign=`${a.type}|${a.issuer.toLowerCase()}|${a.name.toLowerCase()}|${a.secret}`;
-        if(signatures.has(sign))continue;
-        if(accounts.length+newAccounts.length>=5000)throw Error('Đã đạt giới hạn 5000 tài khoản.');
-        newAccounts.push(a);signatures.add(sign);added++;
-      }
-      accounts.push(...placeNewAccounts(accounts,newAccounts));
-      try{if(added)await persist();}catch(e){accounts=before;throw e;}
+      const merged=mergeImportedAccounts(accounts,incoming,MAX_ACCOUNTS);
+      const {added,advanced,newAccounts}=merged;
+      accounts=merged.accounts;
+      try{if(added||advanced)await persist();}catch(e){restoreOnFailure(before,e);throw e;}
+      if(sessionEpoch!==epoch)return;
       $('backupFile').value='';$('backupPassword').value='';redrawAccounts();closeModal();
-      toast(added?`Đã nhập ${added} tài khoản mới.`:'Không có tài khoản mới để nhập.');
+      toast(added||advanced?`Đã thêm ${added} tài khoản, cập nhật ${advanced} bộ đếm HOTP.`:'Không có thay đổi nào để nhập.');
+      if(newAccounts.some(a=>isShortSecret(a.secret)))toast('Lưu ý: có khóa OTP ngắn hơn 128 bit; nên đăng ký lại 2FA nếu nhà cung cấp hỗ trợ.',true);
     }catch(e){toast(errorMsg(e),true);}finally{pending($('importBtn'),false);}
   });
   $('changePasswordBtn').addEventListener('click',async()=>{
+    const currentPassword=$('currentPassword').value;
     const next=$('newPassword').value,conf=$('newPasswordConfirm').value;
-    if(next.length<8){toast('Mật khẩu mới cần ít nhất 8 ký tự.',true);return;}
+    if(!currentPassword){toast('Nhập mật khẩu chính hiện tại.',true);return;}
+    try{checkNewPassword(next);}catch(e){toast(errorMsg(e),true);return;}
     if(next!==conf){toast('Hai mật khẩu mới không trùng nhau.',true);return;}
     pending($('changePasswordBtn'));
+    const epoch=sessionEpoch;
     try {
-      const salt=newSalt(),newKey=await derive(next,salt);
-      const nextVault=await encrypt(accounts,newKey,salt);
-      await chrome.storage.local.set({authenVault:nextVault});
-      vault=nextVault;key=newKey;await saveUnlockedSession(key);
-      $('newPassword').value='';$('newPasswordConfirm').value='';
-      closeModal();toast('Đã cập nhật mật khẩu chính và mã hóa lại dữ liệu.');
-    }catch(e){toast(errorMsg(e),true);await lockApp();}
+      await withVaultLock(async()=>{
+        await ensureActive(epoch);
+        const original=await requireFreshVault(vault);
+        // Verify against the *latest stored vault*, not just a cached key.
+        const verified=await unlock(original,currentPassword);
+        await ensureActive(epoch);
+        const salt=newSalt(),newKey=await derive(next,salt);
+        const nextVault=await encrypt(verified.accounts,newKey,salt);
+        await ensureActive(epoch);
+        await requireFreshVault(original);
+        ownVaultIvs.add(nextVault.iv);
+        try{await chrome.storage.local.set({authenVault:nextVault});}
+        catch(e){ownVaultIvs.clear();throw e;}
+        vault=nextVault;
+        await clearUnlockedSession();
+        forgetVisibleSecrets();
+      });
+      toast('Đã đổi mật khẩu. Vui lòng mở khóa lại bằng mật khẩu mới.');
+    }catch(e){if(sessionEpoch===epoch)toast('Không thể đổi mật khẩu: '+errorMsg(e),true);}
     finally{pending($('changePasswordBtn'),false);}
   });
+
 }
 
-bindEvents();init();
+watchVaultAndSession();bindEvents();init();

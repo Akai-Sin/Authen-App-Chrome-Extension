@@ -54,9 +54,9 @@
       <p class="muted">Tạo mật khẩu chính để mã hóa mọi khóa 2FA trên máy của bạn.</p>
       <form id="setupForm" autocomplete="off">
         <label for="setupPassword">Mật khẩu chính</label>
-        <div class="field-row"><input id="setupPassword" type="password" minlength="8" maxlength="256" placeholder="Tối thiểu 8 ký tự" required autocomplete="new-password"><button class="reveal" type="button" data-reveal="setupPassword" aria-label="Hiện mật khẩu"><svg><use href="#i-eye"/></svg></button></div>
+        <div class="field-row"><input id="setupPassword" type="password" minlength="12" maxlength="256" placeholder="Tối thiểu 12 ký tự" required autocomplete="new-password"><button class="reveal" type="button" data-reveal="setupPassword" aria-label="Hiện mật khẩu"><svg><use href="#i-eye"/></svg></button></div>
         <label for="setupConfirm">Nhập lại mật khẩu</label>
-        <div class="field-row"><input id="setupConfirm" type="password" minlength="8" maxlength="256" placeholder="Xác nhận mật khẩu" required autocomplete="new-password"><button class="reveal" type="button" data-reveal="setupConfirm" aria-label="Hiện mật khẩu"><svg><use href="#i-eye"/></svg></button></div>
+        <div class="field-row"><input id="setupConfirm" type="password" minlength="12" maxlength="256" placeholder="Xác nhận mật khẩu" required autocomplete="new-password"><button class="reveal" type="button" data-reveal="setupConfirm" aria-label="Hiện mật khẩu"><svg><use href="#i-eye"/></svg></button></div>
         <button id="setupSubmit" class="primary-btn" type="submit">Tạo kho bảo mật <span>→</span></button>
       </form>
       <p class="foot-note"><svg><use href="#i-info"/></svg> Nếu quên mật khẩu và không còn bản sao lưu, bạn sẽ không thể khôi phục mã 2FA.</p>
@@ -115,14 +115,14 @@
       <div class="settings-group"><p class="group-title">SAO LƯU & PHỤC HỒI</p><p class="hint">Xuất bản sao lưu JSON đã mã hóa. Bạn cần mật khẩu chính để giải mã ở máy khác.</p><button type="button" id="exportBtn" class="secondary-btn"><svg><use href="#i-upload"/></svg> Xuất bản sao lưu mã hóa</button></div>
       <div class="settings-group"><label for="backupFile">Nhập bản sao lưu Authen App</label><input type="file" id="backupFile" accept=".json,application/json"><label for="backupPassword">Mật khẩu của file sao lưu</label><input id="backupPassword" type="password" placeholder="Mật khẩu khi tạo bản sao lưu" autocomplete="off"><button type="button" id="importBtn" class="secondary-btn">Nhập & gộp tài khoản</button></div>
       <div class="settings-group" id="clockSettings"><p class="group-title">ĐỒNG BỘ THỜI GIAN</p>
-        <label class="clock-toggle"><input id="networkTimeEnabled" type="checkbox" checked><span>Đồng bộ thời gian qua Internet</span></label>
-        <p class="hint">Lấy giờ UTC từ máy chủ Google và Cloudflare qua HTTPS, dùng để hiệu chỉnh TOTP. Chỉ gửi yêu cầu lấy thời gian, không gửi tài khoản hoặc khóa 2FA. Không cần đồng bộ liên tục để tạo mã.</p>
+        <label class="clock-toggle"><input id="networkTimeEnabled" type="checkbox"><span>Đồng bộ thời gian qua Internet (tùy chọn)</span></label>
+        <p class="hint">Mặc định dùng đồng hồ Windows. Chỉ kết nối máy chủ giờ khi bạn bật tùy chọn này. Lấy giờ UTC từ máy chủ Google và Cloudflare qua HTTPS, dùng để hiệu chỉnh TOTP. Chỉ gửi yêu cầu lấy thời gian, không gửi tài khoản hoặc khóa 2FA. Không cần đồng bộ liên tục để tạo mã.</p>
         <p class="clock-status" id="clockStatus" role="status" aria-live="polite">Đang dùng đồng hồ máy…</p>
         <button type="button" id="syncTimeBtn" class="secondary-btn">Đồng bộ lại ngay</button>
-        <p class="hint">Thời gian từ HTTP Date có độ phân giải 1 giây, không phải kết nối trực tiếp đến đồng hồ lượng tử. Nếu không có mạng, ứng dụng vẫn tạo mã theo đồng hồ Windows.</p>
+        <p class="hint">Một nguồn giờ có thể phản hồi khi nguồn còn lại không hoạt động. Thời gian từ HTTP Date có độ phân giải 1 giây, không phải kết nối trực tiếp đến đồng hồ lượng tử. Nếu không có mạng, ứng dụng vẫn tạo mã theo đồng hồ Windows.</p>
       </div>
       <div class="settings-group"><p class="group-title">MÃ 2FA BỊ BÁO SAI?</p><p class="hint">Nếu đồng bộ Internet thất bại, Authen App dùng đồng hồ Windows. Kiểm tra Windows Settings → Time & language → Date & time → bật Set time automatically rồi nhấn Sync now. Đảm bảo QR/Setup Key là của đúng tài khoản trên website, sau đó sao chép mã mới khi còn trên 10 giây. Không gửi khóa bí mật cho bất kỳ ai.</p></div>
-      <div class="settings-group"><p class="group-title">ĐỔI MẬT KHẨU CHÍNH</p><label for="newPassword">Mật khẩu mới</label><input id="newPassword" type="password" placeholder="Tối thiểu 8 ký tự" autocomplete="new-password" minlength="8"><label for="newPasswordConfirm">Nhập lại mật khẩu mới</label><input id="newPasswordConfirm" type="password" placeholder="Xác nhận mật khẩu mới" autocomplete="new-password" minlength="8"><button id="changePasswordBtn" type="button" class="secondary-btn">Đổi mật khẩu</button></div>
+      <div class="settings-group"><p class="group-title">ĐỔI MẬT KHẨU CHÍNH</p><label for="currentPassword">Mật khẩu chính hiện tại</label><input id="currentPassword" type="password" placeholder="Nhập mật khẩu hiện tại để xác nhận" autocomplete="current-password"><label for="newPassword">Mật khẩu mới</label><input id="newPassword" type="password" placeholder="Tối thiểu 12 ký tự" autocomplete="new-password" minlength="12"><label for="newPasswordConfirm">Nhập lại mật khẩu mới</label><input id="newPasswordConfirm" type="password" placeholder="Xác nhận mật khẩu mới" autocomplete="new-password" minlength="12"><button id="changePasswordBtn" type="button" class="secondary-btn">Đổi mật khẩu</button></div>
       <p class="hint"><svg class="inline-icon"><use href="#i-info"/></svg> Không tự khóa theo thời gian. Authen App chỉ khóa khi bạn nhấn biểu tượng ổ khóa hoặc khi kết thúc phiên Chrome.</p>
     </div>
   </div>

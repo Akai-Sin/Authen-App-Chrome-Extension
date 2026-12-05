@@ -28,6 +28,7 @@ export function parseOTPAuth(raw) {
   const account=split>=0?label.slice(split+1).trim():label;
   const issuer=(url.searchParams.get('issuer')||preIssuer||'Khác').trim();
   const secret=normalizeSecret(url.searchParams.get('secret'));
+  base32Decode(secret);
   const algorithm=(url.searchParams.get('algorithm')||'SHA1').toUpperCase().replace(/-/g,'');
   if(!['SHA1','SHA256','SHA512'].includes(algorithm))throw Error('Thuật toán OTP không được hỗ trợ.');
   const digits=Number(url.searchParams.get('digits')||6);
@@ -39,6 +40,7 @@ export function parseOTPAuth(raw) {
   return {id:crypto.randomUUID(),type,issuer:issuer.slice(0,90),name:account.slice(0,140),secret,
     algorithm,digits,period,counter:type==='hotp'?counter:0,created:Date.now()};
 }
+export function isShortSecret(secret){return base32Decode(secret).byteLength<16;}
 export function makeOTPAuth(account) {
   const u=new URL(`otpauth://${account.type||'totp'}/${encodeURIComponent(`${account.issuer}:${account.name}`)}`);
   u.searchParams.set('secret',normalizeSecret(account.secret));
@@ -54,6 +56,7 @@ export function validateAccount(account) {
   const issuer=String(account.issuer||'').trim(), name=String(account.name||'').trim();
   if(!issuer || issuer.length>90 || !name || name.length>140)throw Error('Cần điền dịch vụ và tên tài khoản (tối đa 90/140 ký tự).');
   const secret=normalizeSecret(account.secret);
+  base32Decode(secret); // Validate leftover Base32 padding bits before persistence.
   const type=account.type||'totp';
   if(!['totp','hotp'].includes(type))throw Error('Loại OTP không hợp lệ.');
   const algorithm=account.algorithm||'SHA1';
