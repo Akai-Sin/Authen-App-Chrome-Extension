@@ -57,7 +57,7 @@ export function parseGoogleMigration(raw) {
     if(!mapAlgo[algorithm]||![1,2].includes(digits)||![1,2].includes(type))throw Error('QR chứa thuật toán hoặc loại OTP chưa được hỗ trợ.');
     const counter=Number(item.one(7)||0);
     return validateAccount({id:crypto.randomUUID(),secret:toBase32(secret),name:getString(name)||'Tài khoản',issuer:getString(issuer)||'Khác',
-      type:type===1?'hotp':'totp',algorithm:mapAlgo[algorithm],digits:digits===2?8:6,period:30,counter,created:Date.now()});
+      type:type===1?'hotp':'totp',algorithm:mapAlgo[algorithm],digits:digits===2?8:6,period:30,counter,created:null});
   });
   if(!accounts.length)throw Error('QR Google Authenticator không chứa tài khoản OTP nào.');
   const batchSize=Number(msg.one(3)||1),batchIndex=Number(msg.one(4)||0),batchId=Number(msg.one(5)||0);

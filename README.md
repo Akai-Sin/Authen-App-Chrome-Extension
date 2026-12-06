@@ -40,6 +40,6 @@ Mở **Authen App → Thêm** và chọn một cách:
 ### Khóa và đồng bộ thời gian
 
 - Nhấn biểu tượng **ổ khóa** để khóa ngay. Authen App không tự khóa sau thời gian không thao tác; phiên được khóa lại khi Chrome kết thúc phiên hoặc extension bị tải lại/tắt/cập nhật.
-- Nếu giờ trên máy bị lệch, vào **Cài đặt → Đồng bộ thời gian** để bật lấy giờ qua Internet hoặc nhấn **Đồng bộ lại ngay**.
+- Authen App **tự đồng bộ giờ Google** khi mở; nếu Google không phản hồi, tự dùng **Cloudflare dự phòng**. Nhấn **Cài đặt → Đồng bộ thời gian → Đồng bộ thời gian ngay** để thử lại. TOTP không dùng giờ Windows. Nếu cả hai nguồn không thể cung cấp giờ hợp lệ và mốc giờ mạng hết hạn, mã TOTP sẽ tạm ẩn.
 
 **Lưu ý:** Hãy giữ mã khôi phục 2FA do các dịch vụ cấp và sao lưu dữ liệu trước khi đổi máy hoặc gỡ tiện ích. Nếu mất mật khẩu chính và không có bản sao lưu có thể giải mã, bạn có thể mất quyền truy cập các mã 2FA. Dữ liệu Authen App không tự đồng bộ với tài khoản Google.

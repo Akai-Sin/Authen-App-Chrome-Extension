@@ -90,14 +90,14 @@ test('audit-level source invariants: password recheck, HOTP ordering, lock wipe 
   assert.match(js,/await requireFreshVault\(original\)/);
   assert.match(js,/await clearUnlockedSession\(\)/);
   assert.match(js,/chrome\.storage\.onChanged\.addListener/);
-  assert.match(js,/chrome\.permissions\.request/);
-  assert.match(js,/timeSyncEnabled=stored\.authenNetworkTimeEnabled===true&&stored\.authenNetworkTimeConsented===true/);
+  assert.doesNotMatch(js,/chrome\.permissions\.request/);
+  assert.match(js,/async function refreshTimePermissions/);
   assert.match(js,/function forgetVisibleSecrets/);
   assert.match(js,/\$\('accountList'\)\.replaceChildren\(\)/);
   const hotpBlock=js.slice(js.indexOf("if(target.type==='hotp'){"),js.indexOf("} else {",js.indexOf("if(target.type==='hotp'){")));
   assert.ok(hotpBlock.indexOf('chrome.storage.local.set')<hotpBlock.indexOf('writeClipboard(value)'));
   assert.match(html,/id="currentPassword"/);
   assert.ok(!html.includes('id="networkTimeEnabled" type="checkbox" checked'));
-  assert.ok(manifest.optional_host_permissions?.includes('https://www.google.com/*'));
-  assert.ok(!manifest.host_permissions?.length);
+  assert.ok(manifest.host_permissions?.includes('https://www.google.com/*'));
+  assert.ok(manifest.host_permissions?.includes('https://www.cloudflare.com/*'));
 });

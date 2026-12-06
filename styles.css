@@ -252,7 +252,14 @@ main::-webkit-scrollbar,
 .account-list:has(.dragging) .account-card {transition:border-color .12s,background .12s;}
 
 /* bản trước: time-source controls within the existing scrollable settings modal. */
-.clock-toggle{display:flex;align-items:center;gap:10px;font-size:11px;color:#e5f5f3;font-weight:700;cursor:pointer;margin-top:13px}
-.clock-toggle input[type="checkbox"]{accent-color:#66e5c6;width:16px;height:16px;margin:0;flex-shrink:0}
 .clock-status{padding:10px 11px;border-radius:10px;background:#15344994;border:1px solid #32677d8c;color:#b8e6ed;font-size:10px;line-height:1.5;margin:10px 0 0}
 .clock-status.warning{color:#ffd6a6;background:#503b2444;border-color:#b28b5977}
+
+/* Waiting for Google time: never show or copy TOTP based on Windows fallback. */
+.otp-code.clock-pending{font-size:13px;letter-spacing:.55px;color:#ffc890;cursor:not-allowed}
+
+/* Google clock status — compact and informative without exposing account data. */
+.clock-source-indicator{display:inline-block;font-size:10px;margin:5px 0 0;padding:3px 8px;border:1px solid #307d75;border-radius:7px;background:#15423b88;color:#adf1db}
+.clock-source-indicator[hidden]{display:none}
+.clock-source-indicator.clock-not-ready{color:#ffdfad;border-color:#8d6941;background:#4f341c66}
+.clock-live-time{font-size:11px;color:#c2f0e3;margin:9px 0 0;letter-spacing:.05px;line-height:1.5}
