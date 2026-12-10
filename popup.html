@@ -71,7 +71,7 @@
         <div class="field-row"><input id="unlockPassword" type="password" required placeholder="Nhập mật khẩu của bạn" autocomplete="current-password"><button class="reveal" type="button" data-reveal="unlockPassword" aria-label="Hiện mật khẩu"><svg><use href="#i-eye"/></svg></button></div>
         <button id="unlockSubmit" class="primary-btn" type="submit">Mở khóa <span>→</span></button>
       </form>
-      <p class="foot-note"><svg><use href="#i-lock"/></svg> Mọi mã được tạo trực tiếp trên thiết bị, không cần Internet.</p>
+      <p class="foot-note"><svg><use href="#i-lock"/></svg> Mã OTP được tạo trên thiết bị, không gửi khóa bí mật lên Internet.</p>
     </section>
     <section id="appView" hidden>
       <div class="dashboard-hero">
@@ -82,7 +82,7 @@
       <div id="accountList" class="account-list" aria-live="off"></div>
       <div id="emptyAccounts" class="empty-state" hidden><div class="empty-visual"><svg><use href="#i-qr"/></svg></div><h2>Chưa có tài khoản nào</h2><p>Thêm tài khoản đầu tiên bằng mã QR hoặc khóa thiết lập để bắt đầu.</p><button class="ghost-btn" id="emptyAddBtn"><svg><use href="#i-plus"/></svg> Thêm tài khoản</button></div>
       <div id="emptySearch" class="empty-state" hidden><div class="empty-visual"><svg><use href="#i-search"/></svg></div><h2>Không tìm thấy kết quả</h2><p>Thử từ khóa khác để tìm tài khoản của bạn.</p></div>
-      <footer class="app-footer"><span><span class="secure-dot"></span> LƯU TRỮ MÃ HÓA • NGOẠI TUYẾN</span></footer>
+      <footer class="app-footer"><span><span class="secure-dot"></span> LƯU TRỮ MÃ HÓA • OTP TẠO CỤC BỘ</span></footer>
     </section>
   </main>
 </div>
@@ -114,7 +114,14 @@
     <div id="settingsPanel" hidden>
       <div class="settings-group"><p class="group-title">SAO LƯU & PHỤC HỒI</p><p class="hint">Xuất bản sao lưu JSON đã mã hóa. Bạn cần mật khẩu chính để giải mã ở máy khác.</p><button type="button" id="exportBtn" class="secondary-btn"><svg><use href="#i-upload"/></svg> Xuất bản sao lưu mã hóa</button></div>
       <div class="settings-group"><label for="backupFile">Nhập bản sao lưu Authen App</label><input type="file" id="backupFile" accept=".json,application/json"><label for="backupPassword">Mật khẩu của file sao lưu</label><input id="backupPassword" type="password" placeholder="Mật khẩu khi tạo bản sao lưu" autocomplete="off"><button type="button" id="importBtn" class="secondary-btn">Nhập & gộp tài khoản</button></div>
-      <div class="settings-group"><p class="group-title">MÃ 2FA BỊ BÁO SAI?</p><p class="hint">Authen App tạo mã theo đồng hồ Windows. Kiểm tra Windows Settings → Time & language → Date & time → bật Set time automatically rồi nhấn Sync now. Đảm bảo QR/Setup Key là của đúng tài khoản trên website, sau đó sao chép mã mới khi còn trên 10 giây. Không gửi khóa bí mật cho bất kỳ ai.</p></div>
+      <div class="settings-group" id="clockSettings"><p class="group-title">ĐỒNG BỘ THỜI GIAN</p>
+        <label class="clock-toggle"><input id="networkTimeEnabled" type="checkbox" checked><span>Đồng bộ thời gian qua Internet</span></label>
+        <p class="hint">Lấy giờ UTC từ máy chủ Google và Cloudflare qua HTTPS, dùng để hiệu chỉnh TOTP. Chỉ gửi yêu cầu lấy thời gian, không gửi tài khoản hoặc khóa 2FA. Không cần đồng bộ liên tục để tạo mã.</p>
+        <p class="clock-status" id="clockStatus" role="status" aria-live="polite">Đang dùng đồng hồ máy…</p>
+        <button type="button" id="syncTimeBtn" class="secondary-btn">Đồng bộ lại ngay</button>
+        <p class="hint">Thời gian từ HTTP Date có độ phân giải 1 giây, không phải kết nối trực tiếp đến đồng hồ lượng tử. Nếu không có mạng, ứng dụng vẫn tạo mã theo đồng hồ Windows.</p>
+      </div>
+      <div class="settings-group"><p class="group-title">MÃ 2FA BỊ BÁO SAI?</p><p class="hint">Nếu đồng bộ Internet thất bại, Authen App dùng đồng hồ Windows. Kiểm tra Windows Settings → Time & language → Date & time → bật Set time automatically rồi nhấn Sync now. Đảm bảo QR/Setup Key là của đúng tài khoản trên website, sau đó sao chép mã mới khi còn trên 10 giây. Không gửi khóa bí mật cho bất kỳ ai.</p></div>
       <div class="settings-group"><p class="group-title">ĐỔI MẬT KHẨU CHÍNH</p><label for="newPassword">Mật khẩu mới</label><input id="newPassword" type="password" placeholder="Tối thiểu 8 ký tự" autocomplete="new-password" minlength="8"><label for="newPasswordConfirm">Nhập lại mật khẩu mới</label><input id="newPasswordConfirm" type="password" placeholder="Xác nhận mật khẩu mới" autocomplete="new-password" minlength="8"><button id="changePasswordBtn" type="button" class="secondary-btn">Đổi mật khẩu</button></div>
       <p class="hint"><svg class="inline-icon"><use href="#i-info"/></svg> Không tự khóa theo thời gian. Authen App chỉ khóa khi bạn nhấn biểu tượng ổ khóa hoặc khi kết thúc phiên Chrome.</p>
     </div>
