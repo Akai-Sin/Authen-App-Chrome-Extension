@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Authen App</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2 20 5v6c0 5.2-3.2 8.5-8 11-4.8-2.5-8-5.8-8-11V5l8-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="5" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="19" r="1"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/><circle cx="12" cy="12" r="5"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-qr" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zm7 0h-2m2 4v3h-4m-1-2v2"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3V7Z"/><circle cx="12" cy="13" r="4"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 11v6m0-10v1"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 16A8.5 8.5 0 0 1 8 4a8.5 8.5 0 1 0 12 12Z"/></symbol>
+</svg>
+<div class="ambient" aria-hidden="true">
+  <span class="ambient-flow ambient-flow--mint"></span>
+  <span class="ambient-flow ambient-flow--violet"></span>
+  <i class="ambient-orb ambient-orb--violet"></i>
+  <i class="ambient-orb ambient-orb--mint"></i>
+  <span class="ambient-stars ambient-stars--near"></span>
+  <span class="ambient-stars ambient-stars--near ambient-stars--copy"></span>
+  <span class="ambient-stars ambient-stars--far"></span>
+  <span class="ambient-stars ambient-stars--far ambient-stars--copy"></span>
+</div>
+<div class="shell">
+  <header class="header">
+    <div class="identity"><div class="brand-icon"><img src="icons/icon48.png" alt=""></div><div><strong>Authen <span>App</span></strong><small>SECURE AUTHENTICATOR</small></div></div>
+    <div class="header-actions" id="headerActions" hidden>
+      <button type="button" class="icon-btn" id="settingsBtn" title="Cài đặt và sao lưu" aria-label="Cài đặt"><svg><use href="#i-settings"/></svg></button>
+      <button type="button" class="icon-btn" id="lockBtn" title="Khóa ứng dụng" aria-label="Khóa"><svg><use href="#i-lock"/></svg></button>
+    </div>
+  </header>
+  <main>
+    <section id="loadingView" class="center-view"><div class="spinner"></div><p>Đang mở kho xác thực…</p></section>
+    <section id="setupView" class="auth-view" hidden>
+      <div class="hero-icon"><svg><use href="#i-shield"/></svg></div>
+      <p class="eyebrow">BẮT ĐẦU AN TOÀN</p>
+      <h1>Bảo vệ tài khoản<br><em>trong tầm tay.</em></h1>
+      <p class="muted">Tạo mật khẩu chính để mã hóa mọi khóa 2FA trên máy của bạn.</p>
+      <form id="setupForm" autocomplete="off">
+        <label for="setupPassword">Mật khẩu chính</label>
+        <div class="field-row"><input id="setupPassword" type="password" minlength="8" maxlength="256" placeholder="Tối thiểu 8 ký tự" required autocomplete="new-password"><button class="reveal" type="button" data-reveal="setupPassword" aria-label="Hiện mật khẩu"><svg><use href="#i-eye"/></svg></button></div>
+        <label for="setupConfirm">Nhập lại mật khẩu</label>
+        <div class="field-row"><input id="setupConfirm" type="password" minlength="8" maxlength="256" placeholder="Xác nhận mật khẩu" required autocomplete="new-password"><button class="reveal" type="button" data-reveal="setupConfirm" aria-label="Hiện mật khẩu"><svg><use href="#i-eye"/></svg></button></div>
+        <button id="setupSubmit" class="primary-btn" type="submit">Tạo kho bảo mật <span>→</span></button>
+      </form>
+      <p class="foot-note"><svg><use href="#i-info"/></svg> Nếu quên mật khẩu và không còn bản sao lưu, bạn sẽ không thể khôi phục mã 2FA.</p>
+    </section>
+    <section id="unlockView" class="auth-view" hidden>
+      <div class="hero-icon"><svg><use href="#i-lock"/></svg></div>
+      <p class="eyebrow">KHO DỮ LIỆU ĐÃ KHÓA</p>
+      <h1>Chào mừng<br><em>trở lại.</em></h1>
+      <p class="muted">Nhập mật khẩu chính để xem mã xác thực của bạn.</p>
+      <form id="unlockForm">
+        <label for="unlockPassword">Mật khẩu chính</label>
+        <div class="field-row"><input id="unlockPassword" type="password" required placeholder="Nhập mật khẩu của bạn" autocomplete="current-password"><button class="reveal" type="button" data-reveal="unlockPassword" aria-label="Hiện mật khẩu"><svg><use href="#i-eye"/></svg></button></div>
+        <button id="unlockSubmit" class="primary-btn" type="submit">Mở khóa <span>→</span></button>
+      </form>
+      <p class="foot-note"><svg><use href="#i-lock"/></svg> Mọi mã được tạo trực tiếp trên thiết bị, không cần Internet.</p>
+    </section>
+    <section id="appView" hidden>
+      <div class="dashboard-hero">
+        <div><p class="eyebrow">MÃ XÁC THỰC CỦA BẠN</p><h1>My Authenticator<span class="hero-glow">.</span></h1><p class="muted" id="accountSummary">Sẵn sàng xác thực</p></div>
+        <div class="hero-clock" title="Mã OTP tự làm mới theo chu kỳ của từng tài khoản"><svg viewBox="0 0 52 52"><circle class="track" cx="26" cy="26" r="21"/><circle id="heroProgress" class="fill" cx="26" cy="26" r="21"/></svg><span id="heroRemaining">30</span></div>
+      </div>
+      <div class="toolbar"><div class="search-wrap"><svg><use href="#i-search"/></svg><input type="search" id="searchInput" placeholder="Tìm dịch vụ hoặc tài khoản…" aria-label="Tìm tài khoản" autocomplete="off"></div><button id="addBtn" class="add-btn"><svg><use href="#i-plus"/></svg><span>Thêm</span></button></div>
+      <div id="accountList" class="account-list" aria-live="off"></div>
+      <div id="emptyAccounts" class="empty-state" hidden><div class="empty-visual"><svg><use href="#i-qr"/></svg></div><h2>Chưa có tài khoản nào</h2><p>Thêm tài khoản đầu tiên bằng mã QR hoặc khóa thiết lập để bắt đầu.</p><button class="ghost-btn" id="emptyAddBtn"><svg><use href="#i-plus"/></svg> Thêm tài khoản</button></div>
+      <div id="emptySearch" class="empty-state" hidden><div class="empty-visual"><svg><use href="#i-search"/></svg></div><h2>Không tìm thấy kết quả</h2><p>Thử từ khóa khác để tìm tài khoản của bạn.</p></div>
+      <footer class="app-footer"><span><span class="secure-dot"></span> LƯU TRỮ MÃ HÓA • NGOẠI TUYẾN</span></footer>
+    </section>
+  </main>
+</div>
+<div id="modalBackdrop" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head"><button class="icon-btn" type="button" id="modalBackBtn" title="Quay lại"><svg><use href="#i-back"/></svg></button><h2 id="modalTitle">Thêm tài khoản</h2><button class="close-btn" id="modalCloseBtn" type="button" aria-label="Đóng">×</button></div>
+    <div id="editPanel" hidden>
+      <div class="tabs" role="tablist" aria-label="Cách thêm tài khoản"><button class="tab active" type="button" data-tab="manual">Nhập thủ công</button><button class="tab" type="button" data-tab="qr">Quét QR</button><button class="tab" type="button" data-tab="url">Liên kết OTP</button></div>
+      <div id="manualTab" class="tab-content">
+        <form id="accountForm" autocomplete="off">
+          <div class="fields-two"><div><label for="accountIssuer">Dịch vụ</label><input id="accountIssuer" maxlength="90" placeholder="Google, GitHub..." required></div><div><label for="accountName">Tên tài khoản</label><input id="accountName" maxlength="140" placeholder="email@example.com" required></div></div>
+          <label for="accountSecret">Khóa bí mật (Base32)</label>
+          <div class="field-row"><input type="password" id="accountSecret" placeholder="JBSW Y3DP EHPK 3PXP" autocapitalize="characters" autocomplete="off" spellcheck="false" required><button class="reveal" type="button" data-reveal="accountSecret" aria-label="Hiện khóa bí mật"><svg><use href="#i-eye"/></svg></button></div>
+          <div class="fields-two"><div><label for="accountType">Loại mã</label><select id="accountType"><option value="totp">TOTP • Theo thời gian</option><option value="hotp">HOTP • Theo lượt</option></select></div><div><label for="accountAlgorithm">Thuật toán</label><select id="accountAlgorithm"><option value="SHA1">SHA-1 (phổ biến)</option><option value="SHA256">SHA-256</option><option value="SHA512">SHA-512</option></select></div></div>
+          <div class="fields-two"><div><label for="accountDigits">Số chữ số</label><select id="accountDigits"><option value="6">6 chữ số</option><option value="8">8 chữ số</option></select></div><div id="periodGroup"><label for="accountPeriod">Chu kỳ (giây)</label><input id="accountPeriod" type="number" min="15" max="120" step="1" value="30"></div><div id="counterGroup" hidden><label for="accountCounter">Bộ đếm HOTP</label><input id="accountCounter" type="number" min="0" step="1" value="0"></div></div>
+          <button id="accountSaveBtn" class="primary-btn" type="submit">Lưu tài khoản <span>→</span></button>
+        </form>
+        <button id="deleteAccountBtn" class="danger-link" type="button" hidden><svg><use href="#i-trash"/></svg> Xóa tài khoản này</button>
+      </div>
+      <div id="qrTab" class="tab-content" hidden>
+        <div class="qr-upload" id="qrDrop" tabindex="0" role="button" aria-label="Chọn ảnh QR"><div class="qr-frame"><svg><use href="#i-qr"/></svg></div><strong>Chọn ảnh mã QR</strong><span>PNG, JPG, WEBP • có thể kéo thả ảnh</span><input id="qrFile" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" hidden></div>
+        <div class="or-divider">HOẶC</div>
+        <button class="secondary-btn" id="cameraBtn" type="button"><svg><use href="#i-camera"/></svg> Bật camera quét QR</button>
+        <div id="cameraArea" class="camera-area" hidden><video id="cameraVideo" autoplay muted playsinline></video><div class="scan-reticle"></div><button class="stop-camera" type="button" id="stopCameraBtn">Tắt camera</button></div>
+        <p class="hint">Hỗ trợ QR <code>otpauth://</code> và QR chuyển tài khoản từ Google Authenticator. Hãy chụp rõ QR và tránh để lọt thông tin nhạy cảm trong ảnh.</p>
+      </div>
+      <div id="urlTab" class="tab-content" hidden><label for="otpUrl">Dán đường dẫn otpauth://</label><textarea id="otpUrl" rows="5" placeholder="otpauth://totp/Google:user@gmail.com?secret=..." spellcheck="false"></textarea><button id="parseUrlBtn" class="primary-btn" type="button">Đọc liên kết <span>→</span></button><p class="hint">Liên kết này thường chứa khóa bí mật 2FA. Không gửi hoặc chia sẻ với người khác.</p></div>
+    </div>
+    <div id="settingsPanel" hidden>
+      <div class="settings-group"><p class="group-title">SAO LƯU & PHỤC HỒI</p><p class="hint">Xuất bản sao lưu JSON đã mã hóa. Bạn cần mật khẩu chính để giải mã ở máy khác.</p><button type="button" id="exportBtn" class="secondary-btn"><svg><use href="#i-upload"/></svg> Xuất bản sao lưu mã hóa</button></div>
+      <div class="settings-group"><label for="backupFile">Nhập bản sao lưu Authen App</label><input type="file" id="backupFile" accept=".json,application/json"><label for="backupPassword">Mật khẩu của file sao lưu</label><input id="backupPassword" type="password" placeholder="Mật khẩu khi tạo bản sao lưu" autocomplete="off"><button type="button" id="importBtn" class="secondary-btn">Nhập & gộp tài khoản</button></div>
+      <div class="settings-group"><p class="group-title">MÃ 2FA BỊ BÁO SAI?</p><p class="hint">Authen App tạo mã theo đồng hồ Windows. Kiểm tra Windows Settings → Time & language → Date & time → bật Set time automatically rồi nhấn Sync now. Đảm bảo QR/Setup Key là của đúng tài khoản trên website, sau đó sao chép mã mới khi còn trên 10 giây. Không gửi khóa bí mật cho bất kỳ ai.</p></div>
+      <div class="settings-group"><p class="group-title">ĐỔI MẬT KHẨU CHÍNH</p><label for="newPassword">Mật khẩu mới</label><input id="newPassword" type="password" placeholder="Tối thiểu 8 ký tự" autocomplete="new-password" minlength="8"><label for="newPasswordConfirm">Nhập lại mật khẩu mới</label><input id="newPasswordConfirm" type="password" placeholder="Xác nhận mật khẩu mới" autocomplete="new-password" minlength="8"><button id="changePasswordBtn" type="button" class="secondary-btn">Đổi mật khẩu</button></div>
+      <p class="hint"><svg class="inline-icon"><use href="#i-info"/></svg> Không tự khóa theo thời gian. Authen App chỉ khóa khi bạn nhấn biểu tượng ổ khóa hoặc khi kết thúc phiên Chrome.</p>
+    </div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script type="module" src="popup.js"></script>
+</body>
+</html>
