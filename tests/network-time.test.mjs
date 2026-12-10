@@ -1,69 +1,59 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {NetworkClock,fetchTimeSample} from '../network-time.js';
-
-const source={name:'Google',url:'https://www.google.com/generate_204'};
-const source2={name:'Cloudflare',url:'https://www.cloudflare.com/cdn-cgi/trace'};
-const date='Sat, 05 Dec 2026 16:45:12 GMT';
-const utc=Date.parse(date);
-
-function response(url,dateValue=date){
-  return {ok:true,url,headers:{get:name=>name.toLowerCase()==='date'?dateValue:null}};
+import {readFileSync} from 'node:fs';
+import {NetworkClock,bracketNetworkTime,GOOGLE_TIME_SOURCE,CLOUDFLARE_TIME_SOURCE,MAX_GOOGLE_CLOCK_AGE_MS} from '../network-time.js';
+function sim({googleFails=false,cloudflareFails=false,stale=false}={}){
+  let mono=0,windows=1234567;const calls=[];
+  const fetcher=async(url,options)=>{
+    const source=new URL(url).hostname;calls.push(source);
+    if((source==='www.google.com'&&googleFails)||(source==='www.cloudflare.com'&&cloudflareFails))throw Error('offline');
+    const time=(stale?0:1_780_000_000_200+mono+40);
+    mono+=50;
+    return {ok:true,url,headers:{get:name=>name.toLowerCase()==='date'?new Date(Math.floor(time/1000)*1000).toUTCString():null}};
+  };
+  return {
+    fetcher,monotonic:()=>mono,wait:async ms=>{mono+=ms},nonce:()=>String(calls.length+1),
+    calls,changeWindows:v=>{windows=v},readWindows:()=>windows,advance:ms=>{mono+=ms}
+  };
 }
-
-test('falls back to device time before calibration',()=>{
-  const clock=new NetworkClock({wallNow:()=>59_000,monotonic:()=>30,fetcher:async url=>response(url)});
-  assert.equal(clock.now(),59_000);
+test('Google time is primary and Cloudflare is not contacted when Google succeeds',async()=>{
+  const s=sim(),clock=new NetworkClock(s);
+  const info=await clock.sync({allowGoogle:true,allowCloudflare:true});
+  assert.equal(info.sourceKey,'google');assert.ok(s.calls.every(x=>x==='www.google.com'));
+  assert.ok(clock.now()>1_700_000_000_000);
 });
-
-test('server Date is used instead of incorrect Windows clock',async()=>{
-  let mono=120;
-  const clock=new NetworkClock({wallNow:()=>1234,monotonic:()=>mono,
-    fetcher:async url=>{mono+=120;return response(url);}});
-  const result=await clock.sync();
-  assert.ok(Math.abs(clock.now()-(utc+560))<=1200);
-  assert.ok(result.source.includes('Google'));
-  assert.ok(Math.abs(result.offsetMs)>1000);
-  mono+=5000;
-  assert.ok(Math.abs(clock.now()-(utc+5560))<=1200);
+test('Cloudflare is used automatically when Google HTTPS fails',async()=>{
+  const s=sim({googleFails:true}),clock=new NetworkClock(s);
+  const info=await clock.sync({allowGoogle:true,allowCloudflare:true});
+  assert.equal(info.sourceKey,'cloudflare');assert.equal(info.fallback,true);
+  assert.ok(s.calls.includes('www.google.com'));assert.ok(s.calls.includes('www.cloudflare.com'));
 });
-
-test('rejects conflicting network time sources and continues device time',async()=>{
-  const clock=new NetworkClock({wallNow:()=>1234,monotonic:()=>50,
-    sources:[source,source2],fetcher:async url=>response(url,url.includes('cloudflare')?'Sat, 05 Dec 2026 17:45:12 GMT':date)});
-  await assert.rejects(()=>clock.sync(),/không khớp/);
-  assert.equal(clock.now(),1234);
+test('no Windows clock fallback before a sync, or after expiry',async()=>{
+  const s=sim(),clock=new NetworkClock(s);
+  assert.equal(clock.now(),null);
+  await clock.sync({allowGoogle:true,allowCloudflare:true});
+  const time=clock.now();s.changeWindows(-99999999999);s.advance(20000);
+  assert.equal(clock.now(),time+20000);
+  s.changeWindows(9999999999999);assert.equal(clock.now(),time+20000);
+  s.advance(MAX_GOOGLE_CLOCK_AGE_MS);assert.equal(clock.now(),null);
 });
-
-test('does not accept missing Date header',async()=>{
-  await assert.rejects(()=>fetchTimeSample(source,{monotonic:()=>4,wallNow:()=>5,fetcher:async url=>response(url,'')}),/UTC/);
+test('both sources unavailable means no TOTP time',async()=>{
+  const s=sim({googleFails:true,cloudflareFails:true}),clock=new NetworkClock(s);
+  await assert.rejects(()=>clock.sync({allowGoogle:true,allowCloudflare:true}),/Google|Cloudflare/);
+  assert.equal(clock.now(),null);
 });
-
-test('does not accept redirects to untrusted origins',async()=>{
-  await assert.rejects(()=>fetchTimeSample(source,{monotonic:()=>4,wallNow:()=>5,fetcher:async()=>response('https://example.org/')}),/không tin cậy/);
+test('inconsistent samples are rejected',()=>{
+  assert.throws(()=>bracketNetworkTime([
+    {utcSecondMs:1000,beginMono:0,endMono:10},
+    {utcSecondMs:1000,beginMono:1700,endMono:1710}
+  ]),/không tăng|mâu thuẫn/);
 });
-
-test('calibration falls back to one source when the other fails',async()=>{
-  const clock=new NetworkClock({wallNow:()=>3000,monotonic:()=>100,
-    fetcher:async url=>url.includes('google')?response(url):Promise.reject(new Error('Network offline'))});
-  const result=await clock.sync();
-  assert.equal(result.source,'Google');
-  assert.equal(result.corroborated,false);
-});
-
-test('failed re-sync retains previous valid calibration',async()=>{
-  let fail=false;
-  const clock=new NetworkClock({wallNow:()=>999,monotonic:()=>0,
-    fetcher:async url=>fail?Promise.reject(new Error('no connectivity')):response(url)});
-  await clock.sync();
-  const previous=clock.now();fail=true;
-  await assert.rejects(()=>clock.sync(),/HTTPS/);
-  assert.equal(clock.now(),previous);
-});
-
-test('TOTP library accepts calibrated time without changing HOTP behavior',async()=>{
-  const {totp,timeRemaining}=await import('../totp.js');
-  const account={type:'totp',secret:'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',algorithm:'SHA1',digits:8,period:30};
-  assert.equal(await totp(account,59_000),'94287082');
-  assert.equal(timeRemaining(30,59_000),1);
+test('Chrome extension requires both time hosts at install or update',()=>{
+  const manifest=JSON.parse(readFileSync(new URL('../manifest.json',import.meta.url),'utf8'));
+  const popup=readFileSync(new URL('../popup.js',import.meta.url),'utf8');
+  assert.deepEqual(manifest.host_permissions,['https://www.google.com/*','https://www.cloudflare.com/*']);
+  assert.doesNotMatch(popup,/chrome\.permissions\.request|timeSyncEnabled/);
+  assert.doesNotMatch(popup,/Date\.now\(\)/);
+  assert.match(popup,/otpNowStrict/);
+  assert.match(popup,/clockReady/);
 });

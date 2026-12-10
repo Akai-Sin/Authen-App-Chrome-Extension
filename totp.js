@@ -38,7 +38,7 @@ export function parseOTPAuth(raw) {
   const counter=Number(url.searchParams.get('counter')||0);
   if(type==='hotp'&&(!Number.isSafeInteger(counter)||counter<0))throw Error('Bộ đếm HOTP không hợp lệ.');
   return {id:crypto.randomUUID(),type,issuer:issuer.slice(0,90),name:account.slice(0,140),secret,
-    algorithm,digits,period,counter:type==='hotp'?counter:0,created:Date.now()};
+    algorithm,digits,period,counter:type==='hotp'?counter:0,created:null};
 }
 export function isShortSecret(secret){return base32Decode(secret).byteLength<16;}
 export function makeOTPAuth(account) {
@@ -82,28 +82,33 @@ export async function hotp(account,counter) {
   const value=((digest[offset]&127)*0x1000000 | digest[offset+1]<<16 | digest[offset+2]<<8 | digest[offset+3])>>>0;
   return String(value%(10**(account.digits||6))).padStart(account.digits||6,'0');
 }
-export async function totp(account,now=Date.now()) {
+export async function totp(account,now) {
+  if(!Number.isFinite(now)||now<0)throw Error('Cần thời gian Google hợp lệ để tạo mã TOTP.');
   return hotp(account,Math.floor(now/1000/(account.period||30)));
 }
 
 /* Generate a code with enough validity left to copy/paste. No server access.
  * Re-check the period after WebCrypto resolves in case a rollover occurred. */
 export async function totpForCopy(account, options={}) {
-  const now=options.now||Date.now;
+  const now=options.now;
   const wait=options.wait||((ms)=>new Promise(resolve=>setTimeout(resolve,ms)));
   const calculate=options.calculate||totp;
   const period=Number(account.period ?? 30);
   if(!Number.isInteger(period)||period<15||period>120)throw Error('Chu kỳ OTP không hợp lệ.');
+  if(typeof now!=='function')throw Error('Cần nguồn thời gian Google để sao chép mã TOTP.');
   const periodMs=period*1000;
   for(let attempt=0;attempt<4;attempt++) {
     const start=now();
+    if(!Number.isFinite(start)||start<0)throw Error('Chưa xác minh được thời gian Google.');
     const left=periodMs-(start%periodMs);
     // Avoid copying codes in their final seconds.
     if(left<4000)await wait(left+100);
     const generationTime=now();
+    if(!Number.isFinite(generationTime)||generationTime<0)throw Error('Thời gian Google đã hết hiệu lực.');
     const tick=Math.floor(generationTime/periodMs);
     const code=await calculate(account,generationTime);
     const finished=now();
+    if(!Number.isFinite(finished)||finished<0)throw Error('Thời gian Google đã hết hiệu lực.');
     const expiresAt=(tick+1)*periodMs;
     if(Math.floor(finished/periodMs)===tick && expiresAt-finished>=2000)
       return {code,expiresAt};
@@ -111,6 +116,7 @@ export async function totpForCopy(account, options={}) {
   throw Error('Đồng hồ đã thay đổi trong khi tạo mã. Hãy thử lại.');
 }
 
-export function timeRemaining(period,now=Date.now()) {
+export function timeRemaining(period,now) {
+  if(!Number.isFinite(now)||now<0)throw Error('Cần thời gian Google hợp lệ để đếm ngược.');
   return (period||30)-Math.floor(now/1000)%(period||30);
 }

@@ -30,3 +30,10 @@ Ngoài ra, ảnh QR được đọc kích thước từ header trước khi gi�
 Kiểm thử Node tự động bao gồm thuật toán OTP chuẩn, mã hóa AES-GCM, giải mã QR, bảo vệ phiên, khóa ghi dùng chung, kiểm tra mật khẩu, backup và bộ đếm HOTP. **Chưa kiểm thử đầu cuối hai cửa sổ extension đang chạy trong Chrome thật**, clipboard hệ điều hành, đồng hồ mạng thực tế và toàn bộ kho 2FA người dùng. Trước khi xuất bản trên Chrome Web Store, cần bổ sung các kiểm thử tích hợp này trong Chrome.
 
 Giới hạn kỹ thuật: Mật khẩu dễ đoán vẫn có thể bị phỏng đoán ngoại tuyến dù đã tăng số vòng PBKDF2. Việc khóa extension không tự xóa một mã OTP đã được người dùng sao chép vào clipboard. Mã khóa ngắn do nhà cung cấp phát hành không thể tự kéo dài mà vẫn tương thích; nên đăng ký lại 2FA khi hỗ trợ.
+
+## Cập nhật cơ chế giờ mạng
+
+- Google HTTPS là nguồn chính; Cloudflare HTTPS chỉ được truy cập khi Google lỗi.
+- Quyền truy cập đúng hai host Google và Cloudflare được khai báo trong `manifest.json` tại lúc cài/cập nhật (Chrome có thể yêu cầu xác nhận và người dùng có thể chặn quyền trang web).
+- Mã TOTP lấy giờ từ HTTP Date đã kiểm tra nhiều mẫu, sau đó đếm bằng `performance.now()`. Không sử dụng `Date.now()` của Windows để tạo TOTP. Nếu hai nguồn đều lỗi, mốc giờ mạng còn hợp lệ được giữ tối đa 30 phút rồi TOTP tạm ẩn; HOTP vẫn hoạt động.
+- Đã bổ sung bài kiểm thử về Google chính, chuyển sang Cloudflare, xác minh quyền và đồng hồ Windows sai.

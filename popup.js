@@ -73,42 +73,85 @@ function watchVaultAndSession(){
   });
 }
 
-let timeSyncEnabled=false,clockSyncRequest=null,clockSyncGeneration=0,lastSyncAttempt=0;
-const otpNow=()=>timeSyncEnabled?networkClock.now():Date.now();
+const TIME_HOSTS=Object.freeze({google:'https://www.google.com/*',cloudflare:'https://www.cloudflare.com/*'});
+let timePermissions={google:false,cloudflare:false},clockSyncRequest=null,clockSyncGeneration=0,lastSyncAttempt=0,lastClockReady=null;
+const hasTimePermission=()=>timePermissions.google||timePermissions.cloudflare;
+const otpNow=()=>{
+  const source=networkClock.lastResult?.sourceKey;
+  return source&&timePermissions[source]?networkClock.now():null;
+};
+const otpNowStrict=()=>{
+  const t=otpNow();
+  if(t===null||!Number.isFinite(t))throw Error('Chưa có giờ Google/Cloudflare hợp lệ để tạo mã TOTP.');
+  return t;
+};
+const clockSourceLabel=()=>networkClock.lastResult?.sourceKey==='cloudflare'?'Cloudflare (dự phòng)':'Google';
 function updateClockStatus(message='',warning=false){
   const status=$('clockStatus');
-  if(!status)return;
   status.classList.toggle('warning',warning);
   if(message){status.textContent=message;return;}
   const info=networkClock.lastResult;
-  if(timeSyncEnabled&&info){
-    const adjustment=(info.offsetMs/1000).toFixed(1);
-    status.textContent=`Đã đồng bộ • ${info.source}${info.corroborated?'':' (chỉ 1 nguồn)'} • hiệu chỉnh ${Number(adjustment)>0?'+':''}${adjustment}s`;
-  }else status.textContent=timeSyncEnabled?'Chưa đồng bộ • đang dùng đồng hồ Windows':'Đã tắt đồng bộ • dùng đồng hồ Windows';
+  if(!hasTimePermission()){
+    status.textContent='Chrome đang chặn Google và Cloudflare. Mở chrome://extensions → Authen App → Chi tiết → Quyền truy cập trang web.';
+    status.classList.add('warning');
+  }else if(info&&otpNow()!==null){
+    status.textContent=`Đã đồng bộ từ ${clockSourceLabel()} • ${info.samples} mẫu • sai số ước tính ±${info.uncertaintyMs}ms${timePermissions.cloudflare?'':' • Cloudflare bị chặn'}`;
+    status.classList.toggle('warning',info.sourceKey==='cloudflare'||!timePermissions.cloudflare);
+  }else{
+    status.textContent=info?'Mốc giờ mạng đã hết hạn, cần đồng bộ lại.':'Đang chờ giờ Google/Cloudflare, TOTP tạm ẩn.';
+    status.classList.add('warning');
+  }
+}
+function refreshNetworkClockDisplay(){
+  const live=$('googleTimeNow'),indicator=$('clockSourceIndicator'),t=otpNow();
+  const valid=t!==null&&Number.isFinite(t);
+  indicator.hidden=false;
+  indicator.textContent=valid?`Nguồn ${clockSourceLabel()} • ±${networkClock.lastResult?.uncertaintyMs??'?'}ms`:'Google / Cloudflare • chưa xác minh';
+  indicator.classList.toggle('clock-not-ready',!valid);
+  live.textContent=valid?`Giờ mạng (Việt Nam): ${new Date(t).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',hour12:false})}`:'Chưa có mốc giờ Google/Cloudflare hợp lệ — mã TOTP tạm dừng.';
+}
+function revokeTimeSource(k){
+  timePermissions[k]=false;clockSyncGeneration++;
+  if(networkClock.lastResult?.sourceKey===k){networkClock.reset();codeCache.clear();lastClockReady=null;}
+  updateClockStatus();
+  if(key)void tick();
+  if(hasTimePermission()){
+    if(clockSyncRequest)void clockSyncRequest.finally(()=>{if(hasTimePermission()&&!clockSyncRequest)void syncClock();});
+    else void syncClock();
+  }
+}
+async function refreshTimePermissions(){
+  const [google,cloudflare]=await Promise.all([
+    chrome.permissions.contains({origins:[TIME_HOSTS.google]}),
+    chrome.permissions.contains({origins:[TIME_HOSTS.cloudflare]})
+  ]);
+  timePermissions={google,cloudflare};
+  if(networkClock.lastResult&&!timePermissions[networkClock.lastResult.sourceKey]){
+    networkClock.reset();codeCache.clear();lastClockReady=null;
+  }
+  updateClockStatus();
 }
 async function syncClock(){
-  if(!timeSyncEnabled)return;
+  if(!hasTimePermission()){updateClockStatus();return;}
   if(clockSyncRequest)return clockSyncRequest;
-  const generation=clockSyncGeneration;
+  const generation=clockSyncGeneration,permitted={...timePermissions};
   lastSyncAttempt=performance.now();
   $('syncTimeBtn').disabled=true;
-  updateClockStatus('Đang kiểm tra thời gian từ máy chủ HTTPS…');
+  updateClockStatus(permitted.google?'Đang xác minh giờ Google (Cloudflare dự phòng nếu lỗi)…':'Đang xác minh giờ Cloudflare dự phòng…');
   clockSyncRequest=(async()=>{
-    try{
-      const info=await networkClock.sync();
-      if(generation!==clockSyncGeneration||!timeSyncEnabled){networkClock.reset();return;}
-      codeCache.clear();
-      updateClockStatus();
-      if(key)tick();
+    try {
+      const info=await networkClock.sync({allowGoogle:permitted.google,allowCloudflare:permitted.cloudflare});
+      if(generation!==clockSyncGeneration||!timePermissions[info.sourceKey]){
+        if(!timePermissions[networkClock.lastResult?.sourceKey])networkClock.reset();
+        return;
+      }
+      codeCache.clear();lastClockReady=null;updateClockStatus();
+      if(key)void tick();
       return info;
     }catch(err){
-      if(generation!==clockSyncGeneration||!timeSyncEnabled)return;
-      const fallback=networkClock.anchor?'vẫn giữ thời gian đã hiệu chỉnh trong popup này':'đang dùng đồng hồ Windows';
-      updateClockStatus(`Không đồng bộ được (${errorMsg(err)}); ${fallback}.`,true);
-    }finally{
-      clockSyncRequest=null;
-      $('syncTimeBtn').disabled=false;
-    }
+      if(generation!==clockSyncGeneration)return;
+      updateClockStatus(`Không đồng bộ được (${errorMsg(err)}); ${otpNow()!==null?'vẫn giữ giờ mạng hợp lệ':'TOTP tạm ẩn'}.`,true);
+    }finally{clockSyncRequest=null;$('syncTimeBtn').disabled=false;}
   })();
   return clockSyncRequest;
 }
@@ -130,15 +173,9 @@ async function init() {
   try {
     // Limit persistent data access to trusted extension pages and workers.
     if(chrome.storage.local.setAccessLevel)await chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
-    const stored=await chrome.storage.local.get(['authenVault','authenNetworkTimeEnabled','authenNetworkTimeConsented']);
-    timeSyncEnabled=stored.authenNetworkTimeEnabled===true&&stored.authenNetworkTimeConsented===true;
-    if(timeSyncEnabled){
-      const allowed=await chrome.permissions.contains({origins:['https://www.google.com/*','https://www.cloudflare.com/*']});
-      if(!allowed)timeSyncEnabled=false;
-    }
-    $('networkTimeEnabled').checked=timeSyncEnabled;
-    updateClockStatus();
-    if(timeSyncEnabled)void syncClock();
+    const stored=await chrome.storage.local.get('authenVault');
+    await refreshTimePermissions();
+    if(hasTimePermission())void syncClock();
     vault=stored.authenVault||null;
     if(!vault){showView('setupView');return;}
     // chrome.storage.session survives popup closure but is cleared by Chrome on browser
@@ -240,35 +277,51 @@ async function tick() {
   if(!key)return;
   const expectedEpoch=sessionEpoch;
   const t=otpNow();
-  const remaining=timeRemaining(30,t),fraction=remaining/30;
-  $('heroRemaining').textContent=String(remaining);
+  refreshNetworkClockDisplay();
+  const clockReady=t!==null&&Number.isFinite(t);
+  if(clockReady!==lastClockReady){lastClockReady=clockReady;updateClockStatus();}
+  const remaining=clockReady?timeRemaining(30,t):null;
+  const fraction=clockReady?remaining/30:0;
+  $('heroRemaining').textContent=clockReady?String(remaining):'—';
   $('heroProgress').style.strokeDashoffset=String(131.9469*(1-fraction));
   const visible=sortFilter();
-  for(const a of visible) {
+  for(const a of visible){
     const card=Array.from($('accountList').children).find(el=>el.dataset.id===a.id);
     if(!card)continue;
+    const codeEl=card.querySelector('.otp-code');
+    const copyBtn=card.querySelector('.code-action');
+    if(a.type!=='hotp'&&!clockReady){
+      codeCache.delete(a.id);
+      codeEl.textContent='ĐỢI GIỜ MẠNG';
+      codeEl.classList.add('clock-pending');codeEl.disabled=true;
+      if(copyBtn)copyBtn.disabled=true;
+      card.querySelector('.time-label').textContent='Chưa có giờ Google/Cloudflare';
+      card.classList.remove('expiring');card.querySelector('.mini-line i').style.width='0%';
+      continue;
+    }
+    codeEl.disabled=false;codeEl.classList.remove('clock-pending');
+    if(copyBtn)copyBtn.disabled=false;
     const periodKey=a.type==='hotp'?a.counter:Math.floor(t/1000/a.period);
     const cache=codeCache.get(a.id);
-    if(!cache||cache.periodKey!==periodKey) {
-      // Distinct nonce ensures older async HMAC calculations cannot overwrite fresh codes.
+    if(!cache||cache.periodKey!==periodKey){
       const nonce={periodKey,code:null};codeCache.set(a.id,nonce);
-      try {
+      try{
         const result=a.type==='hotp'?await hotp(a,a.counter):await totp(a,t);
-        if(codeCache.get(a.id)!==nonce||!key||expectedEpoch!==sessionEpoch)continue;
+        if(codeCache.get(a.id)!==nonce||!key||expectedEpoch!==sessionEpoch||
+          (a.type==='totp'&&(!Number.isFinite(otpNow())||otpNow()===null||Math.floor(otpNow()/1000/a.period)!==periodKey)))continue;
         nonce.code=result;
       }catch(e){if(codeCache.get(a.id)===nonce)nonce.code='LỖI OTP';}
     }
     const current=codeCache.get(a.id);
-    const codeEl=card.querySelector('.otp-code');
-    if(current?.code) {
+    if(current?.code){
       const raw=current.code;
       const middle=Math.ceil(raw.length/2);
       const display=raw.length>=6?raw.slice(0,middle)+' '+raw.slice(middle):raw;
       if(codeEl.textContent!==display)codeEl.textContent=display;
     }
-    const label=card.querySelector('.time-label');const bar=card.querySelector('.mini-line i');
+    const label=card.querySelector('.time-label'),bar=card.querySelector('.mini-line i');
     if(a.type==='hotp')label.textContent=`HOTP • bộ đếm ${a.counter}`;
-    else {
+    else{
       const sec=timeRemaining(a.period,t);
       label.textContent=sec<=5?`Sắp đổi mã • ${sec}s`:`Còn ${sec}s • ${a.period}s / lượt`;
       card.classList.toggle('expiring',sec<=5);
@@ -290,6 +343,11 @@ async function writeClipboard(value) {
 async function copyAccount(id){
   const a=accounts.find(x=>x.id===id);
   if(!a||!key||copying.has(id))return;
+  if(a.type==='totp'&&otpNow()===null){
+    toast('Đang chờ giờ Google/Cloudflare. Kết nối mạng và chọn Đồng bộ ngay.',true);
+    if(!clockSyncRequest&&performance.now()-lastSyncAttempt>5000)void syncClock();
+    return;
+  }
   const epoch=sessionEpoch;
   copying.add(id);
   try{
@@ -320,20 +378,24 @@ async function copyAccount(id){
         await ensureActive(epoch);
         await writeClipboard(value);
       } else {
-        ({code:value,expiresAt}=await totpForCopy(target,{now:otpNow}));
-        await ensureActive(epoch);
-        await writeClipboard(value);
-        if(otpNow()>=expiresAt-1000){
-          ({code:value,expiresAt}=await totpForCopy(target,{now:otpNow}));
+        const periodMs=target.period*1000;
+        let ready=false;
+        for(let attempt=0;attempt<3;attempt++){
+          ({code:value,expiresAt}=await totpForCopy(target,{now:otpNowStrict}));
           await ensureActive(epoch);
-          await writeClipboard(value);
+          const atCopy=otpNowStrict();
+          const computedTick=Math.floor((expiresAt-1)/periodMs);
+          if(Math.floor(atCopy/periodMs)===computedTick&&expiresAt-atCopy>=1000){ready=true;break;}
         }
+        if(!ready)throw Error('Giờ mạng vừa thay đổi khi tạo OTP. Hãy sao chép lại.');
+        await writeClipboard(value);
       }
       await ensureActive(epoch);
       if(target.type==='hotp')redrawAccounts();
       else {
-        const stamp=Math.floor(otpNow()/1000/target.period);
-        if(otpNow()<expiresAt)codeCache.set(id,{periodKey:stamp,code:value});
+        const currentTime=otpNowStrict();
+        const stamp=Math.floor(currentTime/1000/target.period);
+        if(currentTime<expiresAt)codeCache.set(id,{periodKey:stamp,code:value});
         void tick();
       }
     });
@@ -502,7 +564,7 @@ function safeAccounts(raw) {
   return raw.map(a=>{
     const clean=validateAccount(a);
     return {id:crypto.randomUUID(),type:clean.type,issuer:clean.issuer,name:clean.name,secret:clean.secret,
-      algorithm:clean.algorithm,digits:clean.digits,period:clean.period,counter:clean.counter,created:Date.now()};
+      algorithm:clean.algorithm,digits:clean.digits,period:clean.period,counter:clean.counter,created:otpNow()??null};
   });
 }
 /* Native drag begins on the handle only. A short-lived timer keeps auto-scroll
@@ -688,40 +750,34 @@ function bindEvents() {
   });
   $('lockBtn').addEventListener('click',lockApp);
   $('settingsBtn').addEventListener('click',()=>openModal('settings'));
-  $('networkTimeEnabled').addEventListener('change',async e=>{
-    const shouldEnable=!!e.target.checked;
-    // Call permissions.request synchronously from the click/change gesture.
-    const permissionRequest=shouldEnable
-      ?chrome.permissions.request({origins:['https://www.google.com/*','https://www.cloudflare.com/*']})
-      :Promise.resolve(false);
-    try{
-      if(shouldEnable&&!await permissionRequest){
-        $('networkTimeEnabled').checked=false;
-        toast('Chưa cấp quyền kết nối thời gian Internet.',true);
+  $('syncTimeBtn').addEventListener('click',()=>{
+    void (async()=>{
+      await refreshTimePermissions();
+      if(!hasTimePermission()){
+        toast('Quyền truy cập Google/Cloudflare đang bị chặn trong Chrome. Mở Chi tiết tiện ích để cho phép truy cập trang web.',true);
         return;
       }
-      timeSyncEnabled=shouldEnable;clockSyncGeneration++;
-      if(!timeSyncEnabled)networkClock.reset();
-      codeCache.clear();updateClockStatus();if(key)void tick();
-      await chrome.storage.local.set({authenNetworkTimeEnabled:timeSyncEnabled,authenNetworkTimeConsented:timeSyncEnabled});
-      if(timeSyncEnabled){
-        if(clockSyncRequest)void clockSyncRequest.finally(()=>{if(timeSyncEnabled&&!networkClock.anchor)void syncClock();});
-        else void syncClock();
-      }else{
-        try{await chrome.permissions.remove({origins:['https://www.google.com/*','https://www.cloudflare.com/*']});}catch{}
-      }
-    }catch(err){
-      $('networkTimeEnabled').checked=timeSyncEnabled;
-      toast('Không thể thay đổi đồng bộ thời gian: '+errorMsg(err),true);
+      if(clockSyncRequest)await clockSyncRequest;
+      await syncClock();
+    })().catch(err=>{
+      updateClockStatus('Không đồng bộ được thời gian: '+errorMsg(err),true);
+      toast('Không đồng bộ được thời gian: '+errorMsg(err),true);
+    });
+  });
+  chrome.permissions.onRemoved?.addListener(perms=>{
+    for(const [sourceKey,host] of Object.entries(TIME_HOSTS)){
+      if(perms.origins?.includes(host))revokeTimeSource(sourceKey);
     }
   });
-  $('syncTimeBtn').addEventListener('click',()=>{
-    if(!timeSyncEnabled){toast('Bật đồng bộ thời gian Internet trước.',true);return;}
-    void syncClock();
+  chrome.permissions.onAdded?.addListener(perms=>{
+    if(perms.origins?.some(host=>Object.values(TIME_HOSTS).includes(host))){
+      void refreshTimePermissions().then(()=>{
+        if(hasTimePermission()&&!clockSyncRequest)void syncClock();
+      }).catch(()=>{});
+    }
   });
   setInterval(()=>{
-    // Re-sync after ten minutes while the popup is actually running.
-    if(timeSyncEnabled&&!clockSyncRequest&&performance.now()-lastSyncAttempt>600000)void syncClock();
+    if(hasTimePermission()&&!clockSyncRequest&&performance.now()-lastSyncAttempt>(otpNow()!==null?600000:60000))void syncClock();
   },60000);
   $('addBtn').addEventListener('click',()=>openModal('add'));
   $('emptyAddBtn').addEventListener('click',()=>openModal('add'));
@@ -747,7 +803,7 @@ function bindEvents() {
       const candidate=validateAccount({id:prev?.id||crypto.randomUUID(),
         issuer:$('accountIssuer').value,name:$('accountName').value,secret:$('accountSecret').value,
         type:$('accountType').value,algorithm:$('accountAlgorithm').value,digits:Number($('accountDigits').value),
-        period:Number($('accountPeriod').value),counter:Number($('accountCounter').value),created:prev?.created||Date.now()});
+        period:Number($('accountPeriod').value),counter:Number($('accountCounter').value),created:prev?.created??otpNow()??null});
       const duplicate=accounts.find(a=>a.id!==candidate.id && a.issuer.toLowerCase()===candidate.issuer.toLowerCase() && a.name.toLowerCase()===candidate.name.toLowerCase() && a.secret===candidate.secret);
       if(duplicate)throw Error('Tài khoản này đã tồn tại.');
       const before=accounts.map(a=>({...a}));
