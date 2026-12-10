@@ -59,7 +59,7 @@ jobs:
               'account-merge.js', 'account-order.js', 'authen-session.js',
               'crypto-vault.js', 'drag-autoscroll.js', 'google-migration.js',
               'icons/icon16.png', 'icons/icon32.png', 'icons/icon48.png',
-              'icons/icon128.png', 'manifest.json', 'network-time.js',
+              'icons/icon128.png', 'manifest.json', 'LICENSE', 'network-time.js',
               'password-policy.js', 'popup.html', 'popup.js',
               'qr-decoder.js', 'qr-image-guard.js', 'qr-reed-solomon.js',
               'qr-rs-table.js', 'styles.css', 'totp.js', 'vault-guard.js',
@@ -120,6 +120,7 @@ jobs:
           For Chrome Web Store submissions, use Authen-App-Web-Store-Ready.zip.
 
           Before replacing an existing installation, export an encrypted backup.
+          Licensed under the GNU GPL; see LICENSE included with both packages.
           NOTES
           if gh release view stable >/dev/null 2>&1; then
             gh release upload stable \
