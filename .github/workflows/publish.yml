@@ -1,0 +1,139 @@
+name: Publish Authen App
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/publish.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: authen-app-stable-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install test dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check popup.js
+          node --check network-time.js
+          node --check totp.js
+
+      - name: Run tests
+        run: npm test
+
+      - name: Package extension and verify distributions
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import zipfile
+
+          root = pathlib.Path.cwd()
+          out = root / 'dist'
+          out.mkdir(exist_ok=True)
+
+          production = [
+              'account-merge.js', 'account-order.js', 'authen-session.js',
+              'crypto-vault.js', 'drag-autoscroll.js', 'google-migration.js',
+              'icons/icon16.png', 'icons/icon32.png', 'icons/icon48.png',
+              'icons/icon128.png', 'manifest.json', 'network-time.js',
+              'password-policy.js', 'popup.html', 'popup.js',
+              'qr-decoder.js', 'qr-image-guard.js', 'qr-reed-solomon.js',
+              'qr-rs-table.js', 'styles.css', 'totp.js', 'vault-guard.js',
+          ]
+          development = production + ['package.json', 'README.md', 'SECURITY-REMEDIATION.md']
+          development += sorted(
+              str(p.relative_to(root))
+              for p in (root / 'tests').rglob('*') if p.is_file()
+          )
+          manifest = json.loads((root / 'manifest.json').read_text('utf-8'))
+          assert manifest['manifest_version'] == 3
+          assert manifest['name'] == 'Authen App'
+          assert len(set(production)) == len(production)
+          assert len(set(development)) == len(development)
+          for name in development:
+              file = root / name
+              assert file.is_file() and not file.is_symlink(), name
+
+          def write_zip(filename, files, prefix=''):
+              with zipfile.ZipFile(out / filename, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+                  for name in files:
+                      archive.write(root / name, prefix + name)
+
+          write_zip('Authen-App-Chrome-Extension.zip', development, 'Authen App/')
+          write_zip('Authen-App-Web-Store-Ready.zip', production)
+          with zipfile.ZipFile(out / 'Authen-App-Chrome-Extension.zip') as dev, \
+               zipfile.ZipFile(out / 'Authen-App-Web-Store-Ready.zip') as store:
+              assert dev.testzip() is None and store.testzip() is None
+              assert set(store.namelist()) == set(production)
+              assert 'manifest.json' in store.namelist()
+              for name in production:
+                  assert dev.read('Authen App/' + name) == store.read(name)
+              assert all('Authen App/' in p for p in dev.namelist())
+
+          with (out / 'SHA256SUMS.txt').open('w', encoding='utf-8') as f:
+              for name in ('Authen-App-Chrome-Extension.zip', 'Authen-App-Web-Store-Ready.zip'):
+                  data = (out / name).read_bytes()
+                  f.write(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+          print('Verified extension packages built directly from GitHub source.')
+          PY
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          cat > dist/RELEASE-NOTES.md <<'NOTES'
+          Authen App is a privacy-focused Chrome authenticator for TOTP and HOTP.
+
+          - Encrypted local vault for authentication accounts.
+          - Import QR codes, reorder accounts, and back up or restore your vault.
+          - Google HTTPS network time with automatic Cloudflare fallback.
+          - TOTP never uses Windows time; HOTP remains available without network time.
+          - Session locking, safer password changes, and security improvements.
+
+          Installation: download Authen-App-Chrome-Extension.zip, extract it, then
+          load the folder containing manifest.json via chrome://extensions.
+          For Chrome Web Store submissions, use Authen-App-Web-Store-Ready.zip.
+
+          Before replacing an existing installation, export an encrypted backup.
+          NOTES
+          if gh release view stable >/dev/null 2>&1; then
+            gh release upload stable \
+              dist/Authen-App-Chrome-Extension.zip \
+              dist/Authen-App-Web-Store-Ready.zip \
+              dist/SHA256SUMS.txt --clobber
+            gh release edit stable --title "Authen App" --notes-file dist/RELEASE-NOTES.md --latest
+          else
+            gh release create stable \
+              dist/Authen-App-Chrome-Extension.zip \
+              dist/Authen-App-Web-Store-Ready.zip \
+              dist/SHA256SUMS.txt \
+              --target "${GITHUB_SHA}" \
+              --title "Authen App" \
+              --notes-file dist/RELEASE-NOTES.md \
+              --latest
+          fi
