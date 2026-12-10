@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Authen App",
   "short_name": "Authen App",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "description": "Ứng dụng TOTP/HOTP mã hóa cục bộ, hỗ trợ hiệu chỉnh thời gian qua HTTPS (tùy chọn).",
   "minimum_chrome_version": "110",
   "permissions": [
@@ -25,9 +25,9 @@
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
   },
-  "host_permissions": [
+  "version_name": "Authen App",
+  "optional_host_permissions": [
     "https://www.google.com/*",
     "https://www.cloudflare.com/*"
-  ],
-  "version_name": "Authen App"
+  ]
 }
